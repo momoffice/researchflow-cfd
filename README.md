@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 1.2.1-rc3
+# ResearchFlow CFD · 1.2.1-rc4
 
-**候选版　小量纲与区间表达**
+**候选版　英文 as、赋值区间与目的从句**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-扩展微小长度、质量、能量、功率、时间与电子伏特单位，降低小写单位被当成普通数字的风险。
+区分英文行文中的 as 与需保护的单位形式，让等号后的紧凑 – 和 — 与波浪号范围一致。
 
-处理三种波浪号区间，保留前置近似和减法，允许部分句首目的短语压缩。
+收窄句首目的短语的检查范围，允许主句同时修正主谓一致，继续拦截目的对象替换与真实因果反转。
 
 ## 后续变化
 
-rc4 处理英文 as、赋值后的长短连接号，以及目的短语与主句语法同时修订的场景。
+1.2.1 正式版仅切换版本标识并重新打包，保留运行逻辑和全部公开断言。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.1-rc3/researchflow-cfd-1.2.1-rc3.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.1-rc3) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.1-rc4/researchflow-cfd-1.2.1-rc4.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.1-rc4) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 

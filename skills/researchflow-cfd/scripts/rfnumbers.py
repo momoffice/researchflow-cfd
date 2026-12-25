@@ -137,6 +137,11 @@ def unit_at(s,end):
     first=m["unit"]
     start,pos=m.span("unit")
     label=normalize(first)
+    # A separate English "as" can introduce prose. Keep attached, powered,
+    # compound and standalone time symbols under the normal unit guard.
+    if (first=="as" and start>end and re.match(r"[^\S\r\n]+[A-Za-z]",s[pos:])
+            and not _CONTINUE.match(s,pos)):
+        return "",end
     known=label in UNITS or label in _UNLISTED
     # Preserve unlisted symbols without consuming ordinary count nouns.
     attached=start==end and not re.fullmatch(r"st|nd|rd|th",first,re.I)
@@ -173,8 +178,8 @@ def intervals(s,*,scope=False):
         elif not (scope and all(re.fullmatch(r"\d+\.\d+",m[i]) for i in (1,3))
                   and not re.match(r"[a-zA-Z_⁰¹²³⁴⁵⁶⁷⁸⁹]",s[end:end+1])):
             continue
-        # An assignment can introduce a wave range, but x = a-b is arithmetic.
-        guard=r"[=+*/^−-]\s*$" if m[2] in "-–—" else r"[+*/^−-]\s*$"
+        # Only the ASCII hyphen doubles as subtraction here. U+2212 is never a separator.
+        guard=r"[=+*/^−-]\s*$" if m[2]=="-" else r"[+*/^−-]\s*$"
         if re.search(guard,s[max(0,m.start()-12):m.start()]):continue
         if _AFTER_RANGE.match(s,end):continue
         yield m,unit

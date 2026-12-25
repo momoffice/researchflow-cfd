@@ -179,6 +179,17 @@ def _causal_view(s):
         agent,effect=(right,left) if reverse else (left,right)
         actor=tail=""
         predicate=m[0]
+        # A leading purpose ends at the clause comma. Guard the main statement
+        # separately, ignoring only agreement within the same tense. Clauses
+        # with another causal predicate retain the multiple-predicate guard.
+        if not reverse and left.casefold()=="to" and (comma:=re.search(r",\s+",right)):
+            purpose=predicate+" "+right[:comma.start()]
+            main=right[comma.end():]
+            agreement={"were":"was","are":"is","have":"has"}
+            main=re.sub(r"\b(were|are|have)\b",lambda m:agreement[m[0]],main,count=1)
+            roles.append(("purpose",_argument(purpose),_argument(main)))
+            parts.append(clause)
+            continue
         if reverse and predicate.lower().endswith(" by"):
             agent,tail=_agent_tail(right)
             passive=_PASSIVE.fullmatch(clause)
@@ -210,7 +221,9 @@ def _check_roles(before,after,issues,warnings):
         return
     for i,(a,b) in enumerate(zip(before,after),1):
         if a==b:continue
-        if "ambiguous" in (a[0],b[0]) or not all(a[1:]+b[1:]):
+        if "purpose" in (a[0],b[0]):
+            issues.append(f"第 {i} 处目的动作、对象或主句内容有变化")
+        elif "ambiguous" in (a[0],b[0]) or not all(a[1:]+b[1:]):
             warnings.append(f"第 {i} 处因果关系有多个谓词或缺少论元，需人工核实")
         elif a[1:]==b[1:]:
             if a[1]==a[2]:warnings.append(f"第 {i} 处施因与结果无法区分")
