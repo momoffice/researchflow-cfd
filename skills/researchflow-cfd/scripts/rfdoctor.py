@@ -63,5 +63,5 @@ def doctor():
     count=check_links(package)
     policy=explicit_policy((package/"agents/openai.yaml").read_text(encoding="utf-8-sig"))
     return report("interpreter_and_package",[] if active["state"]=="available" else ["解释器未通过验证"],
-                  version="1.2.1-rc2",invocation=policy,active=active, path_hints_unexecuted=options, local_links=count,
+                  version="1.2.1-rc3",invocation=policy,active=active, path_hints_unexecuted=options, local_links=count,
                   origin="not_probed",fluent="not_probed")

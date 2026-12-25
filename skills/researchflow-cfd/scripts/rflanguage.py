@@ -37,7 +37,7 @@ def _values(s):
 
 
 _SYMBOL = re.compile(
-    r"[\u0370-\u03ff\u2070-\u209f\u2200-\u22ff±×÷·°%％‰µ²³¹^=<>/*+~]|(?:[-–—](?=\s*\d))|"
+    r"[\u0370-\u03ff\u2070-\u209f\u2200-\u22ff±×÷·°%％‰µ²³¹^=<>/*+~～]|(?:[-–—](?=\s*\d))|"
     r"(?<![A-Za-z])(?:[A-Za-z]_[A-Za-z0-9]+|[b-zB-HJ-Z])(?![A-Za-z])|"
     r"\bA(?=\s*(?:\b(?:and|or|was|is|than|increased|decreased|exceeds|exceeded)\b|[<>=,.;:]|$))|"
     r"\b[A-Z]{2,}\b"
@@ -69,6 +69,7 @@ _TO = (r"caus(?:e[ds]?|ing)|lead(?:s|ing)? to|led to|result(?:ed|ing)? in|"
        r"attribut(?:e[ds]?|ing)(?=\s+(?!to\b)[^;.!?]+\bto\b)")
 _CAUSE=re.compile(rf"\b(?:(?P<reverse>{_FROM})|{_TO})\b",re.I)
 _INSTRUMENT=re.compile(r"\bby\s+(?:means|way)\s+of\b",re.I)
+_PURPOSE=re.compile(r"\b(?:in[ \t]+order|so[ \t]+as)[ \t]+to(?=[ \t]+[a-z])",re.I)
 _AUXILIARY=re.compile(r"\b(?:is|are|was|were|be|been|being)\s+(?:[a-z]+ly\s+)?$",re.I)
 _TAIL=re.compile(r"\s+(?:in|at|on|under|during|within|across|through|for|from|to|into|using|with|after|before)\b",re.I)
 _PASSIVE=re.compile(r"(.+?)\s+(is|are|was|were|be|been|being)\s+"
@@ -134,10 +135,21 @@ def _voice(text):
     return f"{adverb}{verb} {patient} {rest}"
 
 
+def _purpose_view(text):
+    return _PURPOSE.sub(lambda m:"To" if m[0][0].isupper() else "to",text)
+
+
+def _purpose_kept(source,target):
+    m=_PURPOSE.search(source)
+    if not m:return True
+    phrase=_purpose_view(source[m.start():])
+    return re.search(r"\b"+re.escape(phrase)+r"\Z",_purpose_view(target))
+
+
 def _causal_view(s):
     """Compare canonical agent → effect order only inside single-predicate clauses."""
     roles=[]; parts=[]
-    s=_INSTRUMENT.sub("using",s)
+    s=_purpose_view(_INSTRUMENT.sub("using",s))
     for clause in _CLAUSE.split(_LOCATION.sub("findings",_CITE.sub("",s))):
         clause=clause.strip()
         hits=[]
@@ -635,6 +647,16 @@ def compare_text(before,after):
             if change:
                 detail+=f"；因子 {change['factor_before']} → {change['factor_after']}，单位倍率 {change['ratio']}"
             issues.append(detail)
+    # Keep the purpose verb and object even outside _CAUSE. The main
+    # clause may have its own grammar edit. Citations keep the original text.
+    if _PURPOSE.search(before) or _PURPOSE.search(after):
+        def phrases(text):
+            return (p for clause in _CLAUSE.split(text) for p in re.split(r",\s+",clause))
+        for x,y in zip_longest(phrases(before),phrases(after),fillvalue=""):
+            if x==y:continue
+            if not (_purpose_kept(x,y) and _purpose_kept(y,x)):
+                issues.append("目的状语后续内容有变化，请核对动作及对象")
+                break
     _check_citations(before,after,issues,warnings)
     (view1,roles1),(view2,roles2)=(_causal_view(s) for s in (before,after))
     _check_roles(roles1,roles2,issues,warnings)

@@ -10,11 +10,14 @@ from rfcommon import require, report, table, doc_text
 UNITS={"":("scalar",0),"%":("ratio",-2),"ratio":("ratio",0),"fraction":("ratio",0),
        "比例":("ratio",0),"percentage points":("pp",0),"个百分点":("pp",0),
        "°":("deg",0),"deg":("deg",0),"°C":("Celsius",0),"K":("K",0),
-       "s":("time",0),"ms":("time",-3),"µs":("time",-6),"Hz":("freq",0),
+       "fs":("time",-15),"s":("time",0),"ms":("time",-3),"µs":("time",-6),"Hz":("freq",0),
        "kHz":("freq",3),"Pa":("pressure",0),"kPa":("pressure",3),"MPa":("pressure",6),
        "Pa·s":("viscosity",0),"mPa·s":("viscosity",-3),
        "kg/m3":("density",0),"kg/s":("mass_flow",0),"N/m":("surface_tension",0)}
-for prefix,e in [("m",0),("mm",-3),("cm",-2),("µm",-6),("km",3)]:
+# Keep am/pm even at clock-like values. Identical spellings compare equally,
+# but a small physical length must never lose its unit due to the time of day.
+for prefix,e in [("am",-18),("fm",-15),("pm",-12),("nm",-9),("µm",-6),
+                 ("mm",-3),("cm",-2),("dm",-1),("m",0),("km",3)]:
     for power in (1,2,3):
         label=prefix+(str(power) if power>1 else "")
         UNITS[label]=("length"+str(power),e*power)
@@ -33,6 +36,8 @@ for prefix,power in (("p",-12),("n",-9),("µ",-6),("m",-3),("c",-2),("d",-1),
 _SI={"f":-15,"p":-12,"n":-9,"µ":-6,"m":-3,"c":-2,"d":-1,"":0,
      "da":1,"h":2,"k":3,"M":6,"G":9,"T":12}
 for prefix,e in _SI.items():
+    # Compare electron volts across prefixes only, without rounding into joules.
+    UNITS[prefix+"eV"]=("electron_volt",e)
     for symbol,dim in (("L","length3"),("V","voltage"),("A","current"),
                        ("Ω","resistance"),("mol","amount")):
         scale=e-3 if symbol=="L" else e
@@ -48,7 +53,7 @@ for prefix,e in [("",0),("k",3),("M",6)]:
                        ("J/(kg·K)","specific_heat"),("W/(m·K)","conductivity"),
                        ("W/(m2·K)","heat_transfer"),("Pa/m","pressure_gradient")):
         UNITS[prefix+symbol]=(dim,e)
-for u,e in (("µg",-9),("mg",-6),("g",-3),("kg",0),("t",3)):
+for u,e in (("fg",-18),("pg",-15),("ng",-12),("µg",-9),("mg",-6),("g",-3),("kg",0),("t",3)):
     UNITS[u]=("mass",e)
     for suffix in ("/s","/min","/h"):
         UNITS[u+suffix]=("mass_flow",e)
@@ -68,7 +73,7 @@ UNITS.update({"g/cm3":("density",3),"bar":("pressure",5),"mbar":("pressure",2),
               "N":("force",0),"kN":("force",3),"min":("time",0),"h":("time",0)})
 # Register only supported engineering families. For instance, N·m has no
 # conversion to J here, and Pa/m² is not a pressure gradient.
-_PREFIXES={"µ":-6,"m":-3,"c":-2,"d":-1,"":0,"k":3,"M":6,"G":9}
+_PREFIXES={"f":-15,"p":-12,"n":-9,"µ":-6,"m":-3,"c":-2,"d":-1,"":0,"k":3,"M":6,"G":9}
 for p,e in _PREFIXES.items():
     UNITS[p+"g"]=("mass",e-3)
     UNITS[p+"J"]=("energy",e)
@@ -84,7 +89,7 @@ NUM=r"[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _SUP=r"[⁺⁻+−-]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+"
 _INDEX=rf"(?:\^[+−-]?\d+|{_SUP})"
 SOURCE_NUMBER=NUM.replace("[+-]","[+−-]")+rf"(?:(?:[ \t]*[×x][ \t]*10)?{_INDEX})?"
-TOKEN=re.compile(r"(?P<p>(?<![a-zA-Z])[pP]\s*(?=[<>!=≤≥≠]))?(?P<op><=|>=|!=|[=<>≤≥≠])?\s*"
+TOKEN=re.compile(r"(?P<p>(?<![a-zA-Z])[pP]\s*(?=[<>!=≤≥≠]))?(?P<op><=|>=|!=|[=<>≤≥≠]|[~～∼])?\s*"
                  rf"(?P<v>(?:(?<![\w.])[+-][ \t]+(?=\d|\.\d))?{SOURCE_NUMBER})")
 # Keep offsets in the source. Only one-to-one character folds are safe here.
 _NUMERIC_FOLD=str.maketrans("−－＋．，Ｅｅ＜＞＝","--+.,Ee<>=")
@@ -109,7 +114,9 @@ _BAD_GROUP=re.compile(rf"{_JOIN}[(（](?!{_OPERAND})(?:[^)）\n,;；。{_DOT}]|[
 _BROKEN=re.compile(rf"{_SPACE}*[{_SLASHES}·⋅∙*＊^](?!{_OPERAND})")
 _UNLISTED={"psi","cfm","kcal","Btu","Torr","barG","ppm","wt%","vol%","°F","kWh","NL","Nm3",
            "dB","dBA","dBC","PaG","PaA","barA","psig","psia","ppb","at%","mol%"}
-_RANGE_BODY=rf"(?<![A-Za-z0-9_.,+\-−–—^])({NUM})([-–—])({NUM})"
+# Match the entire lower-case symbol, never a prefix of a prose word.
+_SI_SYMBOL=re.compile(r"(?:[qrzyafpnµmcdhkMGTPEZYRQ]|da)(?:[A-Z].*|m|g|s|mol|rad|sr|cd|lm|lx|bar|kat|eV|l)")
+_RANGE_BODY=rf"(?<![A-Za-z0-9_.,+\-−–—^])({NUM})([-–—]|[ \t]*[~～∼][ \t]*)({NUM})"
 _RANGE=re.compile(_RANGE_BODY+r"(?![0-9.,+\-−–—])")
 _SCOPE_RANGE=re.compile(_RANGE_BODY+r"(?![0-9+\-−–—]|[.,]\d)")
 _AFTER_RANGE=re.compile(r"\s*[=+*/^−-]")
@@ -133,7 +140,7 @@ def unit_at(s,end):
     known=label in UNITS or label in _UNLISTED
     # Preserve unlisted symbols without consuming ordinary count nouns.
     attached=start==end and not re.fullmatch(r"st|nd|rd|th",first,re.I)
-    marked=(attached or re.match(r"(?:[qrzyafpnmcdhkMGTPEZYRQ]|da)[A-Z]",label)
+    marked=(attached or _SI_SYMBOL.fullmatch(label)
             or any(c.isdigit() or c in "^°ΩΩ‰%％µμ" for c in first))
     pair=_PAIR.match(s,pos)
     if pair and (first,pair["next"]) in _PAIRS:pos=pair.end()
@@ -158,7 +165,7 @@ def unit_at(s,end):
 
 
 def intervals(s,*,scope=False):
-    """Only scope anchors may also express compact, unsigned decimal ranges."""
+    """Only scope anchors may also express unitless, unsigned decimal ranges."""
     for m in (_SCOPE_RANGE if scope else _RANGE).finditer(s):
         unit,end=unit_at(s,m.end())
         if unit:
@@ -166,7 +173,9 @@ def intervals(s,*,scope=False):
         elif not (scope and all(re.fullmatch(r"\d+\.\d+",m[i]) for i in (1,3))
                   and not re.match(r"[a-zA-Z_⁰¹²³⁴⁵⁶⁷⁸⁹]",s[end:end+1])):
             continue
-        if re.search(r"[=+*/^−-]\s*$",s[max(0,m.start()-12):m.start()]):continue
+        # An assignment can introduce a wave range, but x = a-b is arithmetic.
+        guard=r"[=+*/^−-]\s*$" if m[2] in "-–—" else r"[+*/^−-]\s*$"
+        if re.search(guard,s[max(0,m.start()-12):m.start()]):continue
         if _AFTER_RANGE.match(s,end):continue
         yield m,unit
 
@@ -175,7 +184,9 @@ def range_spelling(s):
     # Canonical separator only. Do not weaken Word's precision or unit protection.
     out=[];start=0
     for m,_ in intervals(s):
-        out.extend((s[start:m.start(2)],"–"))
+        # Preserve control characters for the Word formatting guard.
+        sep=re.sub(r"[~～∼–—-]","–",m[2].replace(" ",""))
+        out.extend((s[start:m.start(2)],sep))
         start=m.end(2)
     return "".join(out)+s[start:]
 
@@ -310,6 +321,9 @@ def extract(s,unknown=None,*,spans=None,side=None,line=1,offset=0,locations=None
             q=quantity(v,u) if u in UNITS else ("unknown:"+raw,quantity(v,"")[1])
             p="p" if m["p"] and not i else ""
             op=normalize(m["op"]) if m["op"] and not i else ""
+            if op in {"~","∼"}:
+                # A tilde between bare numbers is not a qualifier on the RHS.
+                op="" if s[:m.start()].rstrip(" \t")[-1:].isdigit() else "~"
             out.append(((p,op,*q),v,u))
             if locations is not None:locations.append((m.start("v"),end))
             if spans is not None:

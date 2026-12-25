@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 1.2.1-rc2
+# ResearchFlow CFD · 1.2.1-rc3
 
-**候选版　工况换序与句法检查**
+**候选版　小量纲与区间表达**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-区分完整符号绑定后的换序与无标签乱序，减少独立修饰语调序、同源修饰语去重带来的误报。
+扩展微小长度、质量、能量、功率、时间与电子伏特单位，降低小写单位被当成普通数字的风险。
 
-识别 2D 与 3D 的互换、主动句中 by 与 to 的变化角色，并修正小数区间右端点的识别。
+处理三种波浪号区间，保留前置近似和减法，允许部分句首目的短语压缩。
 
 ## 后续变化
 
-rc3 补充微小量纲及疑似短单位保护，兼顾波浪号区间和目的短语。
+rc4 处理英文 as、赋值后的长短连接号，以及目的短语与主句语法同时修订的场景。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.1-rc2/researchflow-cfd-1.2.1-rc2.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.1-rc2) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.1-rc3/researchflow-cfd-1.2.1-rc3.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.1-rc3) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 
