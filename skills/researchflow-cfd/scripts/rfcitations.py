@@ -11,7 +11,7 @@ ITEM = re.compile(r"([0-9]{1,4})(?:\s*" + DASH + r"\s*([0-9]{1,4}))?")
 OTHER = re.compile(r"(?:\b(?:eqs?|equations?|figs?|figures?|tables?|sections?|appendix|interval|range)\.?"
                    r"|方程(?:式)?|式|图|表|区间|∈)\s*$",re.I)
 JOIN = re.compile(r"[\s,，、;；&–—-]*(?:and|or|to|through|和|与|至|及)?\s*",re.I)
-HEADING = re.compile(r"(?:\d+[.)、]?\s*)?(?:references?|bibliography|works cited|参考文献)\s*[:：]?",re.I)
+HEADING = re.compile(r"(?:\d+[.)、]?\s*)?(?:references?|bibliography|(?:works|literature)\s+cited|参考文献)\s*[:：]?",re.I)
 AFTER = re.compile(r"(?:appendi(?:x|ces)\b|supplementary (?:information|material)|"
                    r"acknowledg[e]?ments?\b|附录|致谢|作者简介)",re.I)
 ENTRY = re.compile(r"^(?:[\[［]\s*([0-9]{1,4})\s*[\]］]|[(（]([0-9]{1,4})[)）]|"

@@ -1,6 +1,7 @@
 """Probe only the current interpreter. Do not execute programs discovered on PATH."""
 from __future__ import annotations
 import json
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -29,7 +30,12 @@ def runtime():
 def doctor():
     active=runtime()
     options={cmd:shutil.which(cmd) for cmd in ("python","python3","py","Rscript")}
-    count=check_links(Path(__file__).resolve().parent.parent)
+    package=Path(__file__).resolve().parent.parent
+    count=check_links(package)
+    # The shipped routing file is intentionally pinned. Update the digest with reviewed policy changes.
+    policy=(package/"agents/openai.yaml").read_text(encoding="utf-8-sig")
+    if hashlib.sha256(policy.encode()).hexdigest()!="839d9d4559c3cefa5dd37903dd9d7efbe99164bc7e9804d3761a3b0d72e041de":
+        raise ValueError("技能调用配置变化，需核查显式调用策略和版本")
     return report("interpreter_and_package",[] if active["state"]=="available" else ["解释器未通过验证"],
-                  active=active, path_hints_unexecuted=options, local_links=count,
+                  version="1.0.0",invocation="explicit_only",active=active, path_hints_unexecuted=options, local_links=count,
                   origin="not_probed",fluent="not_probed")

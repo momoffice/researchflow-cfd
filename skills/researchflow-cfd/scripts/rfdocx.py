@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
 from rfcommon import require
+from rfcitations import HEADING as BIB_HEADING
 
 W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -72,6 +73,22 @@ def field_check(root):
     return n,errors
 
 
+# Captions often have neither a dedicated style nor punctuation after the number.
+# Keep prose such as "Figure 2 shows..." and "Table 3 lists..." editable.
+_CAPTION=re.compile(r"^(?:fig(?:ure)?\.?|table|图|表)\s*S?\d+(?:\([a-z]\)|[a-z])?\s*",re.I)
+_PREDICATE=re.compile(
+    r"(?:(?:further|also|\w+ly)\s+)*(?:(?:show|present|give|depict|illustrate|demonstrate|"
+    r"compare|list|represent|reveal|display|provide|indicate|report|describe|contain|plot|"
+    r"include|highlight|confirm|suggest|exhibit|outline)s?|quantif(?:y|ies)|"
+    r"summari[sz]es?|is|was|has|can|may|and|in|of)\b|(?:中|所|清楚地|进一步)?(?:显示|表明|给出|展示|说明|列出|可见|为)",
+    re.I)
+
+
+def _caption(content):
+    label=_CAPTION.match(content)
+    return bool(label and not _PREDICATE.match(content[label.end():]))
+
+
 def protected(root,styles):
     """Return 1-based w:p locks. Protect fields/ranges spanning multiple paragraphs."""
     ps=list(root.iter(w("p")))
@@ -90,7 +107,7 @@ def protected(root,styles):
         if node.tag==w("p"):
             i=bynode[node]
             content="".join(t.text or "" for t in node.iter(w("t"))).strip()
-            if re.fullmatch(r"(?i)(?:\d+\.?\s*)?(?:references|bibliography|literature cited|参考文献)\s*[:：]?",content):
+            if BIB_HEADING.fullmatch(content):
                 bibliography=True
             style=node.find(w("pPr")+"/"+w("pStyle"))
             name=style.get(w("val"),"") if style is not None else ""
@@ -99,7 +116,7 @@ def protected(root,styles):
             elif depth or ranges:locks[i]="域或跨段标记"
             elif bibliography or re.search(r"(?i)bibliography|reference|endnote|caption|equation|题注|公式|参考文献",name):
                 locks[i]="题注或文献"
-            elif re.match(r"(?i)(?:fig(?:ure)?\.?|table|图|表)\s*\d+\s*(?:[.:：、]|$)",content):
+            elif _caption(content):
                 locks[i]="可能的题注"
             elif any(x.tag not in {w("pPr"),w("r"),w("proofErr")} for x in node):
                 locks[i]="复杂段落标记"

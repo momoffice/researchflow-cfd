@@ -63,7 +63,17 @@ def figure(root,p,purpose):
         require(r["input"]["path"]!=r["log"]["path"],"需分开原值与日志")
     else:require("resampling" not in info,"重采样声明冲突")
     with project.open("rb") as f:
-        require(f.read(5)==b"CPYUA","仅支持已核对文件头的 Origin 2024 OPJU")
+        # Consistency checks against the Origin export variants tested locally.
+        # A plausible envelope alone cannot establish that the project can be reopened.
+        header=f.read(1024)
+        require(len(header)==1024 and re.match(rb"CPYUA [0-9]+\.[0-9]+ [0-9]+\r?\n",header),
+                "不支持的 Origin 工程格式或文件明显截断")
+        offset=header.find(b"PrvwOPJU")
+        if 0<=offset<=len(header)-16:
+            size=struct.unpack_from("<Q",header,offset+8)[0]
+            require(offset+16+size<=project.stat().st_size,"OPJU 预览范围超出文件长度")
+        f.seek(-2,2)
+        require(f.read()==b"\x96\n","OPJU 尾标不完整或格式尚未验证")
     validate_png(png)
     fields(log,{"opening","project_sha256","export_sha256","origin_version","graph","layer",
                 "book","sheet","sheet_index","series"})
@@ -88,14 +98,19 @@ def figure(root,p,purpose):
     require(len({c for c,v in expected.values()})==len(expected),"同一组别对应多列，请明确编号")
     series=log["series"]
     require(isinstance(series,list) and len(series)==len(expected),"曲线数不匹配")
+    require(all(isinstance(s,dict) for s in series),"缺少曲线记录")
+    have_cases=all("case" in s for s in series)
+    require(have_cases or not any("case" in s for s in series),"工况标签只能整组提供")
     issues=[];n=0
     for i,(datum,key) in enumerate(zip(series,expected),1):
-        fields(datum,{"dataset","plot","values"})
+        fields(datum,{"dataset","plot","values"},{"case"})
         require(datum["dataset"]==key and key.startswith(log["book"]+"_") and
                 key.endswith("@"+str(log["sheet_index"])),"数据集对应不符")
         match=re.fullmatch(r"Layer(\d+)",log["layer"])
         require(match and datum["plot"]==f'[{log["graph"]}]{match[1]}!{i}',"曲线序号不匹配")
         actual=datum["values"];case,ys=expected[key]
+        if have_cases and text(datum["case"])!=case:
+            issues.append({"dataset":key,"problem":"工况标签不符","source_case":case,"readback_case":datum["case"]})
         require(isinstance(actual,list) and len(actual)==len(ys),"样本数不匹配")
         for j,(x,y) in enumerate(zip(actual,ys),1):
             require(type(x) in (float,int) and math.isfinite(x),"回读结果包含非数值")
@@ -108,5 +123,7 @@ def figure(root,p,purpose):
         grouped.setdefault(tuple(ys),[]).append(case)
     same=[cases for cases in grouped.values() if len(cases)>1]
     return report("origin_grouped_y_readback",issues,warnings,series=len(series),points=n,
+                  case_labels=("mismatch" if any("source_case" in x for x in issues) else "matched") if have_cases else "not_verified",
+                  label_note="仅比较所提供的标签" if have_cases else "缺独立回读标签，分组名仅来自长表，需核对图例",
                   identical_groups=same,independence="check_shared_baseline" if same else "not_assessed",
                   origin_version=log["origin_version"],visual_approval="not_assessed")

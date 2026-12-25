@@ -4,12 +4,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
-import json
 import re
 import zipfile
 from xml.etree import ElementTree as ET
 
-from check_record import RecordError, regular_file, require, strict_map, text
+from check_record import RecordError, regular_file, require, strict_json, text
 
 
 def report(scope, issues=(), warnings=(), **payload):
@@ -29,12 +28,8 @@ def load_text(p, limit=16*1024*1024):
     return text(value)
 
 
-def no_constant(_value):
-    raise RecordError("JSON 中含非有限数字")
-
-
 def json_file(p):
-    return json.loads(load_text(p), object_pairs_hook=strict_map, parse_constant=no_constant)
+    return strict_json(load_text(p))
 
 
 def table(p):

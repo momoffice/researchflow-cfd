@@ -128,7 +128,15 @@ def _detrend(x, mode):
         mid = (n - 1) / 2
         slope = math.fsum((i - mid) * v for i, v in enumerate(y)) / (n * (n*n - 1) / 12)
         residual = [v - slope * (i - mid) for i, v in enumerate(y)]
-        if max(map(abs, residual)) <= 32 * math.ulp(max(map(abs, y))):
+        error = max(map(abs, residual))
+        if error <= 32 * math.ulp(max(map(abs, y))):
+            return [0.0] * n
+        # Conversion of a decimal ramp to floats rounds at the original scale,
+        # even when centering removes a large offset. A rounded line is monotone.
+        # Keep reversals: a real periodic component can be just one ulp high.
+        if error <= 1.5 * math.ulp(max(map(abs, x))) and (
+                all(x[i] >= x[i-1] for i in range(1, n)) or
+                all(x[i] <= x[i-1] for i in range(1, n))):
             return [0.0] * n
         return residual
     return y

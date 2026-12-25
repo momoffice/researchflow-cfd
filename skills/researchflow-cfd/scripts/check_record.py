@@ -5,6 +5,7 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import math
 from pathlib import Path, PureWindowsPath
 import re
 import stat
@@ -28,8 +29,26 @@ def require(condition, message):
 def strict_map(pairs):
     obj = {}
     for key, value in pairs:
-        require(key not in obj, f"重复字段 {key}")
+        require(key not in obj, "JSON 中有重复字段")
         obj[key] = value
+    return obj
+
+
+def strict_json(raw):
+    """JSON escapes and exponents can decode to invalid Unicode or infinity."""
+    obj=json.loads(raw, object_pairs_hook=strict_map)
+    def validate(v):
+        if isinstance(v, str):
+            require(not re.search(r"[\ud800-\udfff]",v), "JSON 含孤立的 Unicode 代理码")
+        elif isinstance(v, float):
+            require(math.isfinite(v), "JSON 中含非有限数字")
+        elif isinstance(v, list):
+            for item in v:validate(item)
+        elif isinstance(v, dict):
+            for key,item in v.items():
+                validate(key)
+                validate(item)
+    validate(obj)
     return obj
 
 
@@ -130,7 +149,7 @@ def check(root: Path, record: str, purpose: str) -> dict:
     path = regular_file(root, record)
     require(path.suffix.lower() == ".json" and path.stat().st_size <= 8*1024*1024,
             "请选择不超过 8 MiB 的 JSON 记录，原始数据请作为外部文件引用")
-    raw = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=strict_map)
+    raw = strict_json(path.read_text(encoding="utf-8-sig"))
     fields(raw, {"schema","purpose","module","records"})
     require(type(raw["schema"]) is int and raw["schema"] == 1, "不支持的记录版本")
     require(purpose in PURPOSES and raw["purpose"] == purpose, "教学与科研记录不能混用")

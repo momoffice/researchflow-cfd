@@ -52,4 +52,5 @@ figure 用于已在 Origin 重开工程副本并导出的分组数值列。工�
 - source、project、export、readback 分别引用对照长表、OPJU、PNG 和重开日志。source 表头为 dataset,case,index,value,unit。每组 index 从 1 连续递增，组次按图层顺序。这里的单位由输入表提供，须另核实际坐标轴。
 - transform 为 direct 或 resampled。重采样另填 resampling 对象，含 input 原始文件引用、method 方法、seed 整数及 log 日志引用。重采样必须复核算法。
 - readback 日志含 opening（确已重开才写 reopened_copy）、project_sha256、export_sha256、origin_version、graph、layer、book、sheet、sheet_index、series。每项 series 含 dataset、plot、values，分别为实际数据集名、图层曲线引用和整列数值。示例命名为 Book4_A@4 和 [Graph2]1!1。
+- 有独立工况标签时，每个 series 都应记录从图例或工作表读回的 case。不得从待核长表复制。case_labels 为 not_verified 时，工况归属仍需另核。即使数据点全部相同，标签也可能错位。
 - 仅在已核验的 Origin 2024 工程格式与上述命名下使用。检查摘要、文件结构、曲线对应与全部数据点。遇到 identical_groups 要核对是否为共用基准工况。额外检查过滤范围、轴标、误差棒、版式和导出效果。摘要及日志无法独立证明资料来源真实。

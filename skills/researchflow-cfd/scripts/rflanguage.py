@@ -38,7 +38,7 @@ _CITE = re.compile(r"[\[［][^\[\]［］\r\n]{0,200}\d[^\[\]［］\r\n]{0,200}[\
                    r"\([A-Z][^()\n]{0,96},\s*(?:19|20)\d{2}[a-z]?\)")
 _CASE = re.compile(r"\b(?:cases?|probes?|samples?|runs?|stations?|points?|locations?|sensors?|grids?|meshes?)\s+"
                    r"([A-Z](?:\d+)?|[a-z]\d+|[IVX]+)\b",re.I)
-_PHASE = re.compile(r"\b(?:from|to|by|at)\s+(?=[+-]?(?:\d|\.\d))",re.I)
+_PHASE = re.compile(r"\b(?:from|(?<!up )to|by|at)\s+(?=[+-]?(?:\d|\.\d))",re.I)
 
 # A signature is an ordered list. Merely counting words misses a reversal in a
 # two-condition comparison. Forms within a group are treated as lexical variants.
@@ -63,13 +63,24 @@ _GROUPS = {
         "positive": r"positive(?:ly)?",
         "negative": r"negative(?:ly)?",
     },
+    "state": {
+        "stable":r"stabl(?:e|y)|stability", "unstable":r"unstabl(?:e|y)|instability",
+        "convergent":r"converg(?:e[ds]?|ing|ent|ence)",
+        "divergent":r"diverg(?:e[ds]?|ing|ent|ence)",
+        "unconverged":r"(?:un|non[- ]?)converg(?:e[ds]?|ing|ent|ence)",
+        "independent":r"independen(?:t(?:ly)?|ce)", "dependent":r"dependen(?:t(?:ly)?|ce)",
+        "agree":r"agree(?:s|d|ing|ments?)?", "disagree":r"disagree(?:s|d|ing|ments?)?",
+        "uniform":r"uniform(?:ly|ity)?", "nonuniform":r"non[- ]?uniform(?:ly|ity)?",
+    },
     "negation": {"not":r"not|never|no|none|neither|nor|without|cannot|absence|lack(?:s|ed|ing)?|\w+n['’]t"},
     "qualification": {
         "possibility": r"may|might|possibly|possible|perhaps|potentially|could",
         "capacity": r"can(?! be seen in fig(?:ure)?\.? \d)",
         "certain": r"must|always|certainly|definitely|unequivocally|prove[sd]?|proven|inevitably",
         "likely": r"likely|probably|presumably|apparently|seems?|appears?",
-        "bound": r"approximately|roughly|about|nearly|around(?=\s*\d)|at least|at most|up to",
+        "approximation": r"approximately|roughly|about|nearly|around(?=\s*\d)",
+        "minimum_bound": r"at\s+least",
+        "maximum_bound": r"at\s+most|up\s+to",
         "general": r"generally|typically|usually|often|sometimes",
         "all": r"all|every|each",
         "only": r"only|solely|exclusively",
@@ -112,7 +123,7 @@ _PATTERNS = {
     group:re.compile(r"\b(?:"+"|".join(f"(?P<{name}>{pattern})" for name,pattern in entries.items())+r")\b",re.I)
     for group,entries in _GROUPS.items()
 }
-_LABELS = {"direction":"趋势、方向或比较关系", "qualification":"不确定性、限定范围或近似程度",
+_LABELS = {"state":"稳定性、收敛性、独立性或一致性", "direction":"趋势、方向或比较关系", "qualification":"不确定性、限定范围或近似程度",
            "negation":"否定关系", "mechanism":"因果、相关或证据强度", "source":"实验、模拟或理论来源",
            "physical":"物理量、统计定义或空间位置", "scope":"显著性、对应次序或时序范围"}
 
@@ -192,7 +203,7 @@ def compare_text(before,after):
         x,y=Counter(old[key]),Counter(new[key])
         # Losing a qualifier through stylistic compression is a material change.
         # A change in mention count alone can reflect a removed repetition.
-        if key in ("negation","qualification","direction","scope") or (x-y and y-x):
+        if key in ("negation","qualification","direction","scope","state") or (x-y and y-x):
             issues.append(_LABELS[key]+"有变化")
         elif key=="mechanism" and ("cause" in x)!=("cause" in y):
             issues.append("因果强度有变化")

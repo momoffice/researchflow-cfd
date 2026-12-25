@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 0.4.0-dev.1
+# ResearchFlow CFD · 1.0.0
 
-**开发快照　Word 文档保护**
+**正式版　首个正式版**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-加入 DOCX 结构、引文与公式检查，支持核对原稿和修改副本。
+将证据记录、题录核对、CFD 数值验证、Origin 数据回读与 Word 检查整合为一套本地技能。
 
-引入英文修改计划和页面检查工具，分开处理文本变更与版面复核。
+统一运行入口和自检，附带可复跑的合成测试。命令输出明确区分流程检查与科学判断。
 
 ## 后续变化
 
-1.0 整合开发阶段的工作流，提供首个正式运行包和公开测试。
+1.1 增强时序分析、分组图回读及改稿保护，尤其关注数值保留而物理含义变化的情况。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v0.4.0-dev.1/researchflow-cfd-0.4.0-dev.1.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v0.4.0-dev.1) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.0.0/researchflow-cfd-1.0.0.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.0.0) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 
@@ -24,7 +24,7 @@
 python -IB -X utf8 skills/researchflow-cfd/scripts/rfcheck.py doctor
 ```
 
-运行包包含 40 个文件。本次从源码快照提取运行目录重新封装，路径和文件内容可在本标签中核对。
+运行包包含 40 个文件。此处提供原始运行 ZIP，保留运行文件、许可及来源声明。
 
 - [技能说明](skills/researchflow-cfd/SKILL.md)
 - [来源与改写记录](skills/researchflow-cfd/NOTICE.md)

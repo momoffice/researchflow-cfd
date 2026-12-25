@@ -1,6 +1,7 @@
 """One verification series per table. Check identity before evaluating any differences."""
 import math
 import re
+import unicodedata
 from rfcommon import regular_file, report, require, sha, table
 from rfsampling import check_dt, number, read_series, stats, valid_label
 from rfgci import estimate
@@ -11,10 +12,11 @@ RAW_METRICS = {"mean","rms","fluctuation_rms","peak_to_peak","peak_hz"}
 
 
 def metric_type(name):
-    key=re.sub(r"[\s_\-()]+","",name.casefold())
-    if key in {"peakhz","fftpeakhz","peakfrequency","peakfrequencyhz","dominantfrequency",
-               "dominantfrequencyhz","dominantfreq","dominantfreqhz","fpeak","fpeakhz",
-               "主频","峰频","峰值频率","主频hz","fft主频","频率","frequency","frequencyhz"}:
+    key=re.sub(r"[\s_\-()\[\]]+","",unicodedata.normalize("NFKC",name).casefold())
+    freq=key.removeprefix("fft")
+    if freq=="peakhz" or freq.removesuffix("hz") in {
+            "peakfrequency","peakfreq","dominantfrequency","dominantfreq","fpeak",
+            "主频","峰频","峰值频率","频率","frequency"}:
         return "peak"
     if key in {"rms","fluctuationrms","rootmeansquare","peaktopeak","波动均方根","均方根","峰峰值",
                "脉动均方根","波动rms","标准差","std"}:
@@ -127,6 +129,10 @@ def study(root,path,args):
         attach_signals(root,rows,warnings)
     first=rows[0]
     metric=metric_type(first["metric"])
+    unknown_hz=("series" not in first and metric=="other"
+                and unicodedata.normalize("NFKC",first["unit"]).casefold()=="hz")
+    if unknown_hz:
+        warnings.append("未识别的 Hz 指标，仅比较相邻差异。请核实是否为离散峰频，若是请用 peak_hz 复核采样上限")
     if metric=="peak":
         if "series" not in first:
             require(first["unit"]=="Hz","汇总峰频须先统一为 Hz")
@@ -164,7 +170,7 @@ def study(root,path,args):
            for a,b in zip(changes,changes[1:])):
         warnings.append("差值变号，不能将整组解释为单调收敛")
     triplets=[]
-    if grid:
+    if grid and not unknown_hz:
         if not scale or not first.get("family") or first.get("refinement")!="systematic":
             warnings.append("GCI 需要明确维度、同一网格族以及系统加密声明。局部加密只能先比较指标")
         elif metric=="peak":
@@ -188,7 +194,7 @@ def study(root,path,args):
                 warnings.extend(est["warnings"])
             if len(triplets)>1:
                 warnings.append("列出所有相邻三级，核对各组阶次与外推值稳定性，不能只挑一组")
-    else:
+    elif not grid:
         if any(x["ratio"]<1.1 for x in changes):
             warnings.append("时间步间距偏小，需核实差异能否分辨")
         if "uncertainty" not in first:

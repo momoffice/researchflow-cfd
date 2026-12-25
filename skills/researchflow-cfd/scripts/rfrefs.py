@@ -124,8 +124,12 @@ def rows(p):
     require(isinstance(data,list) and data,"需要非空记录列表")
     for no,row in enumerate(data,1):
         require(isinstance(row,dict),"记录格式错误")
-        yield no,{k.lower():[str(x) for x in (v if isinstance(v,list) else [v]) if x is not None]
-                  for k,v in row.items()},[]
+        fields={}
+        for key,v in row.items():
+            name=key.strip().lower()
+            require(name and name not in fields, f"第 {no} 条题录有空字段名或规范化后重名的字段")
+            fields[name]=[str(x) for x in (v if isinstance(v,list) else [v]) if x is not None]
+        yield no,fields,[]
 
 def audit(paths):
     records=[]; warnings=[]; pairs=set(); indices=defaultdict(list)
@@ -136,7 +140,9 @@ def audit(paths):
             def get(*keys):
                 return [v.strip() for k in keys for v in row.get(k,[]) if v.strip()]
             def one(*keys):return next(iter(get(*keys)),"")
-            title=one("title","ti","t1")
+            titles=get("title","ti","t1")
+            title=titles[0] if titles else ""
+            if len(set(titles))>1:flags.append("同一记录含不同题名，需核对原始字段")
             raw=get("doi","do")
             urls=[u for u in get("url","ur") if re.match(r"(?i)https?://(?:dx\.)?doi\.org/",u)]
             dois=[doi_key(v) for v in raw+urls]
@@ -150,6 +156,7 @@ def audit(paths):
             if flags:warnings.append({"record":idx+1,"reasons":flags})
             rec=dict(id=idx+1,file=seq,location=loc,key=one("key"),doi=doi,title=title,
                      authors=get("au","a1","author","authors"),year=one("year","py","y1"))
+            if len(set(titles))>1:rec["title_variants"]=list(dict.fromkeys(titles))
             records.append(rec)
             for attr,key in [("doi",doi),("title",title_key(title))]:
                 if key:
