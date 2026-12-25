@@ -1,5 +1,6 @@
 """Compare engineering measurements by case, or screen paragraphs for numeric changes."""
 from collections import Counter
+from rfcontext import mentions, differences
 from decimal import Decimal, localcontext
 import re
 import unicodedata as ud
@@ -21,7 +22,15 @@ for prefix,e in [("m",0),("mm",-3),("cm",-2),("µm",-6),("km",3)]:
 UNITS["L"]=("length3",-3)
 UNITS["mL"]=("length3",-6)
 UNITS["L/s"]=("length3/s",-3)
-UNITS["rpm"]=("rotation_per_min",0)
+# Never equate shaft speed to a sampled frequency without a physical mapping.
+UNITS["rpm"]=UNITS["r/min"]=("rotation_per_min",0)
+UNITS.update({"Gs":("magnetic_flux_density",-4),"T":("magnetic_flux_density",0),
+              "mT":("magnetic_flux_density",-3),"µT":("magnetic_flux_density",-6),
+              "St":("length2/s",-4),"cSt":("length2/s",-6)})
+for prefix,power in (("p",-12),("n",-9),("µ",-6),("m",-3),("c",-2),("d",-1),
+                     ("h",2),("k",3),("M",6),("G",9)):
+    for symbol,dim in (("Pa","pressure"),("Hz","freq"),("N","force"),("s","time")):
+        UNITS.setdefault(prefix+symbol,(dim,power))
 for unit in ("m3","L","mL"):
     for suffix in ("/s","/min","/h"):
         UNITS[unit+suffix]=("length3/s",UNITS[unit][1])
@@ -34,7 +43,7 @@ for prefix,e in [("",0),("k",3),("M",6)]:
                        ("J/(kg·K)","specific_heat"),("W/(m·K)","conductivity"),
                        ("W/(m2·K)","heat_transfer"),("Pa/m","pressure_gradient")):
         UNITS[prefix+symbol]=(dim,e)
-for u,e in (("g",-3),("kg",0),("t",3)):
+for u,e in (("µg",-9),("mg",-6),("g",-3),("kg",0),("t",3)):
     UNITS[u]=("mass",e)
     for suffix in ("/s","/min","/h"):
         UNITS[u+suffix]=("mass_flow",e)
@@ -108,7 +117,6 @@ def unit_at(s,end):
             # A tight dot is multiplication only before a symbol or power.
             atom=nxt[0][1:]
             if not any(c.isdigit() for c in atom) and normalize(atom) not in UNITS:break
-            # mPa is a registered first factor of mPa·s only, not a standalone unit.
             if pos==m.end() and not known and not marked and (label,normalize(atom)) not in _PAIRS:break
         # A powered extension may follow an engineering symbol, not ordinary
         # words such as "cells in ...". Explicit operators also flag unknowns.
@@ -200,7 +208,7 @@ def quantity(number,unit):
     dimension,exponent=UNITS[unit]
     with localcontext() as ctx:
         ctx.prec=110
-        factor=3600 if unit.endswith("/h") else 60 if unit.endswith("/min") else 1
+        factor=3600 if unit.endswith("/h") else 60 if unit.endswith("/min") and unit!="r/min" else 1
         multiplier={"atm":101325,"h":3600,"min":60}.get(unit,1)
         return dimension,x.scaleb(exponent)*multiplier/factor
 
@@ -237,7 +245,7 @@ def unit_change(before,after):
     left,right=quantity("1",a)[1],quantity("1",b)[1]
     if left==right:return None
     first=next(((x[0],y[0]) for x,y in zip(_factors(a),_factors(b)) if x!=y),(a,b))
-    return dict(factor_before=first[0],factor_after=first[1],ratio=format(right/left,"f"))
+    return dict(factor_before=first[0],factor_after=first[1],ratio=format((right/left).normalize(),"f"))
 
 
 def sig(q):
@@ -248,12 +256,15 @@ def sig(q):
 
 def compare_text(a,b):
     lines=[]
+    contexts=[]
     unknown=set()
     unknown_units=[]
     warnings=[]; notes=[]
     for side,p in (("before",a),("after",b)):
         tokens=[];groups=[];flags=Counter();spans=[]
+        labels=[]
         for n,para in enumerate(doc_text(p,warnings=warnings,side=side,notes=notes).splitlines(),1):
+            labels.extend(mentions(para,n))
             offset=0
             for part in re.split('[;；。]',para):
                 terms=extract(part,unknown,spans=spans,side=side,line=n,offset=offset)
@@ -264,6 +275,7 @@ def compare_text(a,b):
                 for j,rule in enumerate(WORDS):
                     flags[j]+=len(re.findall(rule,part,re.I))
         unknown_units.extend(span for token,span in zip(tokens,spans) if token[2] not in UNITS)
+        contexts.append(labels)
         lines.append((tokens,groups,flags,spans))
     before,after=lines
     x,y=[Counter(t[0] for t in side[0]) for side in lines]
@@ -282,6 +294,8 @@ def compare_text(a,b):
     elif before[1]!=after[1]:
         warnings.append("段落顺序变化，需核对工况归属")
     if before[2]!=after[2]:warnings.append("方向、物理量或因果措辞出现变化")
+    shifts=differences(*contexts)
+    if shifts:warnings.append("工况、物理量、介质或变化含义不同，请按原句核对指标归属")
     if not x or not y:warnings.append("一侧无可比较的数字")
     changes=[]
     if x==y and Counter(before[0])!=Counter(after[0]):
@@ -293,7 +307,7 @@ def compare_text(a,b):
         warnings.append("仅扫描正文文字，未验证公式对象、域、页眉页脚或图中数值")
     return report("numeric_screen",issues,warnings,native_notes=notes,removed=sig((x-y).elements()),
                   added=sig((y-x).elements()),equivalent_notation=changes,
-                  unknown_units=unknown_units,unit_changes=unit_changes,
+                  unknown_units=unknown_units,unit_changes=unit_changes,context_changes=shifts,
                   tokens=[x.total(),y.total()],case_linkage="requires_structured_table")
 
 def structured(p,*,positions=None):

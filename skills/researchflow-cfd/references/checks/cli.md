@@ -28,7 +28,7 @@ $root = (Resolve-Path -LiteralPath (Read-Host '请输入技能目录之外的论
 
 ## 正文或工况对照
 
-diff 两侧均为 TXT、MD、DOCX 时筛查数字、比较符、已支持单位和部分方向词。段落重排和语义变化需人工看上下文。DOCX 只查主文档可提取文字，公式、域、批注、图中文字及版式另查。单位支持范围见[换算表](../../scripts/rfnumbers.py)。仅按已支持的物理量类别和单位换算。疑似未知复合单位未变化时提示复核，发生变化时拦截。普通名词不会一概作为单位。密度、比热及传热系数的单位幂次和括号必须完整。单位等价不授权改动 Word 原文。跨论断移引和科研含义变化请另用 word 对比。
+diff 两侧均为 TXT、MD、DOCX 时筛查数字、比较符、已支持单位和部分方向词。段落重排和语义变化需人工看上下文。DOCX 只查主文档可提取文字，公式、域、批注、图中文字及版式另查。单位支持范围见[换算表](../../scripts/rfnumbers.py)。仅按已支持的物理量类别和单位换算。疑似未知复合单位未变化时提示复核，发生变化时拦截。普通名词不会一概作为单位。密度、比热及传热系数的单位幂次和括号必须完整。可核 mg/s 与 g/s、r/min 与 rpm、Gs 与 T 等表示。磁感应强度和磁场强度应分清，不能据设定频率推断轴转速。单位等价不授权改动 Word 原文。跨论断移引和科研含义变化请另用 word 对比。
 
 文本结果中的 unknown_units 列出疑似未知单位。side 表示修改前或修改后，line 从 1 开始，start 和 end 是提取行内从 0 开始的字符位置，包含起点、不含终点，raw 保留原单位串。可配对且已知同类单位的倍率改变时，unit_changes 给出 before、after 位置及原串，factor_before、factor_after 指出首个差异因子。ratio 是新单位换算系数除以旧单位换算系数，不是两侧量值之比。
 
@@ -44,7 +44,7 @@ exercise_B,height,128,mm,P1,W1
 
 plan 只检查声明，永不发起采集。operation 取 public_read 或 local_import。提供 source、rights、purpose 和三个布尔值 needs_credentials、send_credentials、bypass_access。note 可选。不得在文字或网址中填入凭据。即使前文为否定句，已识别的带值敏感字段仍拦截。有敏感操作、相互矛盾或复杂否定时必须人工复核。
 
-review 读取 JSON 的 document 文件引用和非空 findings 数组。每项填 area（methods、contribution、communication）、priority（blocker、major、minor）、line、quote、problem、impact、fix、verify。行号从 1 开始。DOCX 使用提取出的非空正文段落顺序，TXT 和 MD 使用自然行。引文需至少 5 个字符且在指定行逐字匹配。先复核定位，再判断审稿意见是否成立。
+review 读取 JSON 的 document 文件引用和非空 findings 数组。每项填 area（methods、contribution、communication）、priority（blocker、major、minor）、line 或 page、quote、problem、impact、fix、verify。行号从 1 开始。DOCX 使用提取出的非空正文段落顺序，TXT 和 MD 使用自然行。引文需至少 5 个非空白字符且在指定行逐字匹配。先复核定位，再判断审稿意见是否成立。
 
 ## Origin 曲线回读
 
@@ -59,3 +59,5 @@ figure 用于已在 Origin 重开工程副本并导出的分组数值列。工�
 - 旧日志可以缺整组字段。缺证据和重复数列至少 review，数据绑定、点位、标签或单位发生确定冲突时 blocked，字段只填半组、证据摘要变化及用途不符时 invalid。统计图图例可能表示均值、极值等统计方式，不能用作工况名。不得把单列 Y 核查当成对整个图的批准。
 - 有独立工况标签时，每个 series 都应记录从图例或工作表读回的 case。不得从待核长表复制。case_labels 为 not_verified 时，工况归属仍需另核。即使数据点全部相同，标签也可能错位。
 - 仅在已核验的 Origin 2024 工程格式与上述命名下使用。检查摘要、文件结构、曲线对应与全部数据点。遇到 identical_groups 要核对是否为共用基准工况。额外检查过滤范围、轴标、误差棒、版式和导出效果。摘要及日志无法独立证明资料来源真实。
+
+review 也支持本地 PDF、补充定位和声明的验证范围。design 可核等水平正交表。字段和边界见[审稿与复算](review.md)。diff 的 context_changes 指出工况、介质、量名或变化角色的有序词项差异，仅列前 16 对，偏移按原行从 0 起算。两侧项为位置线索，插入或省略词项会引起后续错位。不能按此自动修改原文。

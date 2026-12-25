@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 1.1.0
+# ResearchFlow CFD · 1.2.0
 
-**正式版　信号分析与 Word 安全另存**
+**正式版　证据定位与正交试验**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-支持非 2 的幂长度频谱、PSD、Welch 及单精度累计时间轴的核查，强化 Origin 分组回读。
+增加正交表编号、水平组合与极差复核，并强化工况与物理量的语境对照。
 
-在修改计划中检查物理假设、Unicode 复合单位和引文归属。正式发布沿用 R3 原包。
+可按指定页核对 PDF 文字层引文，比较验证覆盖的范围和论文声明的范围。
 
 ## 后续变化
 
-1.2.0 将审稿意见与原文证据关联，加入正交表检查与多处引文定位。
+1.2.1 主线从本版出发，补足单位、幂次、量值归属和润色拒写边界。旁支 validation.1 单列。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.1.0/researchflow-cfd-1.1.0.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.1.0) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.0/researchflow-cfd-1.2.0.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.0) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 
@@ -24,7 +24,7 @@
 python -IB -X utf8 skills/researchflow-cfd/scripts/rfcheck.py doctor
 ```
 
-运行包包含 40 个文件。此版直接采用通过验收的 R3 运行包。部分随包文字保留候选阶段的表述。
+运行包包含 43 个文件。此处提供原始运行 ZIP，保留运行文件、许可及来源声明。
 
 - [技能说明](skills/researchflow-cfd/SKILL.md)
 - [来源与改写记录](skills/researchflow-cfd/NOTICE.md)

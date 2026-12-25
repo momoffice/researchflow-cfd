@@ -9,6 +9,7 @@ from itertools import zip_longest
 import re
 from unicodedata import category
 
+from rfcontext import differences, mentions
 from rfnumbers import SOURCE_NUMBER, range_spelling, unit_at, unit_change
 
 # Deliberately compare surface values, not dimensionally converted quantities.
@@ -496,6 +497,11 @@ def compare_text(before,after):
     if before==after:return {"issues":[],"warnings":[]}
     if not before.strip() or not after.strip():
         issues.append("整段新增或删除需转为内容审阅")
+    changes=differences(mentions(before,1),mentions(after,1),limit=1)
+    if changes:
+        first=changes[0]
+        labels=[(first[x] or {}).get("raw","∅") for x in ("before","after")]
+        issues.append("工况、介质或指标归属需复核 "+" → ".join(labels))
     before,after=range_spelling(before),range_spelling(after)
     left,right=(_anchors(s) for s in (before,after))
     for name in left:

@@ -193,7 +193,7 @@ def check_links(package):
     expected=["SKILL.md","agents/openai.yaml","NOTICE.md","licenses/Apache-2.0.txt",
               "licenses/SCI-Skills-NOTICE.txt","scripts/check_record.py","scripts/rfcheck.py",
               "scripts/rfrefs.py","scripts/rfnumbers.py","scripts/rfcommon.py",
-              "scripts/rfgates.py","scripts/rffigure.py","scripts/rfdoctor.py",
+              "scripts/rfgates.py","scripts/rffigure.py","scripts/rfdoctor.py","scripts/rfcontext.py","scripts/rfdesign.py","references/checks/review.md",
               "scripts/rfanalysis.py","scripts/rfsampling.py","scripts/rfstudy.py",
               "scripts/rfgci.py","scripts/rfspectrum.py","references/checks/cfd.md",
               "references/checks/cli.md","scripts/rfdocx.py","scripts/rfword.py","scripts/rflanguage.py",

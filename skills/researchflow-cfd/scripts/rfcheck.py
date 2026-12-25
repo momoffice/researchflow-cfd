@@ -22,6 +22,9 @@ def run(args):
     if args.action in ("word","polish"):
         from rfword import execute
         return execute(root,paths,args)
+    if args.action=="design":
+        from rfdesign import design
+        return design(paths[0],args.response,args.levels)
     if args.action=="refs":
         from rfrefs import audit
         return audit(paths)
@@ -48,6 +51,7 @@ def parse_args():
     commands=cli.add_subparsers(dest="action",required=True)
     commands.add_parser("doctor",help="检测当前解释器和技能内部引用")
     for name,n,info in [("refs","+","检查 RIS、BibTeX、CSV、JSON 及重复候选"),
+                        ("design",1,"核对正交表的编号、水平、组合与极差"),
                         ("diff",2,"比较 TXT、MD、DOCX 或指标 CSV"),
                         ("journal",1,"检查期刊台账 CSV"),
                         ("review",1,"核对审稿意见与原文"),
@@ -56,6 +60,9 @@ def parse_args():
         sub=commands.add_parser(name,help=info)
         sub.add_argument("--root",required=True,type=Path)
         sub.add_argument("file",nargs=n,help="相对于项目根目录的文件名")
+        if name=="design":
+            sub.add_argument("--response",required=True,help="响应列名，其他非标识列作为因子")
+            sub.add_argument("--levels",type=int,required=True,help="各因子应有的共同水平数")
         if name=="figure":sub.add_argument("--purpose",required=True,choices=["exercise","research"])
     for mode,description in (("word","核对 DOCX 结构、公式、引文，或对照两份文稿"),
                              ("polish","提出英语修改建议、试核定位计划或另存受保护副本")):

@@ -61,24 +61,150 @@ def journal(p, *, today=None):
             issues.append({"record":n,"problem":"指标缺有效来源、核对日期或数据年"})
     return report("journal_metadata_only",issues,warnings,matched=dynamic,historical=historical,online_verified=False)
 
+def _review_lines(document,findings):
+    """Keep native page numbers, including empty pages. Never parse PDF bytes as text."""
+    if document.suffix.lower()!=".pdf":
+        return doc_text(document).splitlines(), "line"
+    require(document.stat().st_size<=256*1024**2,"PDF 超过 256 MiB，请先拆出相关章节并保留页码映射")
+    try:
+        import pymupdf
+    except ImportError as exc:
+        raise ValueError("PDF 文字定位需要本机 PyMuPDF 与启用 site 的解释器，或改用已核实的逐页 TXT") from exc
+    requested=set()
+    for f in findings:
+        require(isinstance(f,dict),"审稿意见须为对象")
+        extra=f.get("secondary_anchors",[])
+        require(isinstance(extra,list),"补充定位须为数组")
+        for a in [f,*extra]:
+            require(isinstance(a,dict),"定位须为对象")
+            page=a.get("page",a.get("line"))
+            require(type(page) is int and page>0,"请给出从 1 开始的物理页码")
+            requested.add(page)
+    try:
+        with pymupdf.open(document) as pdf:
+            require(pdf.is_pdf and not pdf.needs_pass and 0<len(pdf)<=3000,"PDF 需可读、未加密且不超过 3000 页")
+            require(max(requested)<=len(pdf),"引用页码越界")
+            lines=[""]*len(pdf)
+            length=0
+            for page in sorted(requested):
+                content=pdf[page-1].get_text()
+                length+=len(content)
+                require(length<=16*1024**2,"选中页文字过多，请分批核对")
+                lines[page-1]=" ".join(content.split())
+    except (pymupdf.FileDataError, RuntimeError) as exc:
+        raise ValueError("无法读取 PDF，请核对文件格式和文字层") from exc
+    return lines,"pdf_page"
+
+
+def _validation(info):
+    # Only compare the declared scope, never infer physical validity.
+    fields(info,{"evidence_kind","claim_kind","checked","claimed"})
+    require(all(isinstance(info[k],dict) for k in ("checked","claimed")),"验证范围须为对象")
+    changed=[]
+    if text(info["evidence_kind"])!=text(info["claim_kind"]):
+        changed.append("kind")
+    a,b=info["checked"],info["claimed"]
+    for side in (a,b):
+        fields(side,{"model","metric"},{"phase","point","window","condition"})
+        for v in side.values():text(v)
+    changed.extend(k for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k))
+    return changed
+
+
+_ASSERTION=re.compile(r"(?<![未无不])(?<!不能)(?<!无法)(?<!尚未)(?<!不足以)(?:证实|证明|表明|显示)"
+                      r"|\b(?:proves?|proved|demonstrates?|demonstrated|confirms?|confirmed)\b",re.A|re.I)
+_ENDPOINT=re.compile(r"传质效率|传热系数|传质系数|换热效率|混合时间|混合效率|持液率|压降|"
+                     r"体积占比|质量分数|摩尔分数|峰值浓度|出口速度|不均匀度|转化率|"
+                     r"\b(?:pressure drop|mixing time|mass transfer efficiency|heat transfer coefficient|"
+                     r"liquid holdup|peak concentration|mass fraction|outlet velocity)\b",re.A|re.I)
+
+
+def _unquoted_endpoints(problem,quotes):
+    # Flag an explicit assertion whose target term is absent from all excerpts.
+    # Missing literal words are not proof of a false statement.
+    cited=["".join(q.split()).casefold() for _,q in quotes]
+    missing=set()
+    for clause in re.split(r"[。；！？;\n]|[.!?](?:\s|$)",problem):
+        match=_ASSERTION.search(clause)
+        if match:
+            for target in _ENDPOINT.findall(clause[match.end():]):
+                if not any("".join(target.split()).casefold() in q for q in cited):
+                    missing.add(target)
+    return sorted(missing)
+
+
+_LAYOUT_IGNORED=re.compile(r"[\s\ue000-\uf8ff]+")
+_WIDTH=str.maketrans({i:i-0xfee0 for i in range(0xff01,0xff5f)})
+
+
+def _layout_key(s):
+    # Locator suggestions only. Do not fold superscripts or change a minus sign.
+    return _LAYOUT_IGNORED.sub("",s.translate(_WIDTH))
+
+
 def review(root,p):
     data=json_file(p)
     fields(data,{"document","findings"})
     fields(data["document"],{"path","sha256"})
-    lines=doc_text(linked_file(root,data["document"])).splitlines()
+    document=linked_file(root,data["document"])
     findings=data["findings"]
     require(isinstance(findings,list) and findings,"没有审稿证据")
+    lines,unit=_review_lines(document,findings)
     issues=[]; seen=set(); areas=set()
+    anchors=[]; warnings=[]; scope_checks=[]; layout_pages={}
+    def anchor(item,n,primary=False):
+        poskey="page" if "page" in item else "line"
+        require(("line" in item)!=("page" in item),"每个定位只能给出一处行号或页码")
+        require(poskey!="page" or unit=="pdf_page" or document.suffix.lower()==".txt",
+                "只有 PDF 和逐页 TXT 支持物理页定位")
+        line=item[poskey]
+        require(type(line) is int and 1<=line<=len(lines),"引用行号或页码越界")
+        quote=text(item["quote"]).strip()
+        if unit=="pdf_page":quote=" ".join(quote.split())
+        role=text(item.get("role","claim" if primary else "support"))
+        require(role in ("claim","support","definition","counterexample","limit"),"不支持的证据角色")
+        row=dict(record=n,position=line,role=role,primary=primary,unit=unit)
+        if "locator" in item:row["locator"]=text(item["locator"])
+        source=lines[line-1]
+        ok=len(re.sub(r"\s+","",quote))>=5 and quote in source
+        if not ok:
+            key=_layout_key(quote) if unit=="pdf_page" else ""
+            if len(key)>=5 and source and line not in layout_pages:
+                layout_pages[line]=_layout_key(source)
+            if len(key)>=5 and key in layout_pages.get(line,""):
+                row["layout_candidate"]=True
+                warnings.append(f"意见 {n} 的第 {line} 页仅有排版归一后的候选位置，未确认匹配，须核原页、列界和符号")
+            else:
+                issues.append(dict(record=n,position=line,problem="引文位置不匹配或上下文过短" if source else "无可用文字层，需回看原页"))
+        elif source.count(quote)>1:
+            warnings.append(f"意见 {n} 的第 {line} 处引文出现多次，请扩展定位")
+        if unit=="pdf_page" and re.search(r"[\uE000-\uF8FF\uFFFD]",source):
+            warnings.append(f"意见 {n} 的第 {line} 页有异常字形，表格与数值需核图")
+        anchors.append(dict(row,matched=ok))
+        return line,quote
     for n,f in enumerate(findings,1):
-        fields(f,{"area","line","quote","problem","impact","fix","verify","priority"})
-        line=f["line"];quote=text(f["quote"]).strip()
-        require(type(line) is int and 1<=line<=len(lines),"引用行号越界")
+        fields(f,{"area","quote","problem","impact","fix","verify","priority"},
+               {"page","line","locator","secondary_anchors","validation"})
+        line,quote=anchor(f,n,True)
+        extra=f.get("secondary_anchors",[])
+        require(isinstance(extra,list) and ("secondary_anchors" not in f or extra),"补充定位应为非空数组")
+        used={(line,quote)}
+        for item in extra:
+            fields(item,{"quote"},{"page","line","role","locator"})
+            ref=anchor(item,n)
+            if ref in used:issues.append(dict(record=n,problem="同条意见的定位重复"))
+            used.add(ref)
+        missing=_unquoted_endpoints(text(f["problem"]),used)
+        if missing:
+            warnings.append(f"意见 {n} 的已录引文未直接出现断言中的指标词，请核原页或补充依据 "+"、".join(missing))
+        if "validation" in f:
+            changed=_validation(f["validation"])
+            scope_checks.append(dict(record=n,mismatched=changed))
+            if changed:warnings.append(f"意见 {n} 的验证证据与主张范围不同，需复查 "+", ".join(changed))
         area=text(f["area"])
         require(area in ("methods","contribution","communication"),"不支持的审查方向")
         areas.add(area)
         require(text(f["priority"]) in ("major","minor","blocker"),"未标严重性")
-        if quote not in lines[line-1] or len(quote)<5:
-            issues.append({"record":n,"problem":"引文位置不匹配或上下文过短"})
         details=[text(f[x]).strip().casefold() for x in ("problem","impact","fix","verify")]
         if len(set(details))!=4 or any(len(t)<4 or re.fullmatch(
               r"(?:n/?a|todo|待补|无|未填|tbd|blocker|methods|contribution|communication|readiness|[.。\s-]+)",t) for t in details):
@@ -86,7 +212,10 @@ def review(root,p):
         key=line,quote,details[0]
         if key in seen:issues.append({"record":n,"problem":"重复意见"})
         seen.add(key)
-    return report("review_anchors_only",issues,findings=len(findings),
+    return report("review_declared_scope" if scope_checks else "review_anchors_only",
+                  issues,list(dict.fromkeys(warnings)),findings=len(findings),anchors=anchors,
+                  document_sha256=data["document"]["sha256"],validation_checks=scope_checks,
+                  claim_support="not_assessed",visual_check="not_performed",
                   areas=sorted(areas),editorial_decision="not_assessed")
 
 _MENTION=re.compile(r"(?<![a-z0-9_])(?!(?:bearer\s+of\b))(?:"+CREDENTIAL_KEY.pattern+

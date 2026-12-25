@@ -11,3 +11,5 @@
 5. 报告正式网格的实际选择和成本依据。区分网格敏感性、时间离散误差与实验对照。未确认采用的网格只作建议。
 
 方法可查 [NASA 网格收敛](https://www.grc.nasa.gov/www/wind/valid/tutorial/spatconv.html)、[时间收敛](https://www.grc.nasa.gov/www/wind/valid/tutorial/tempconv.html) 和 [Celik 等](https://doi.org/10.1115/1.2960953)。
+
+先分稳态和瞬态。稳态查残差、通量平衡和关键监测量的迭代平台。瞬态另查求解步长、采样与统计时长。若结论依赖弱流孔、均匀度、峰值或相位，应优先检验对应量。相似的平均网格偏斜度或平均流量不能替代局部加密证据。仅有相对偏差或印刷曲线时不反推原始网格值。

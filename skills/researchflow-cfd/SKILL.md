@@ -30,8 +30,10 @@ description: "按需协助流体仿真与工程论文的资料核对、数值验
 | 补方法、起草章节、重整结果讨论 | [09 写作](references/09-writing.md) |
 | 翻译、润色、保护 Word 原有对象 | [10 润色](references/10-polishing.md) |
 | 逐条核对数据、量纲、图表、正文和结论 | [11 一致性](references/11-integrity.md) |
-| 评阅完整稿或指定部分 | [12 预审](references/12-review.md) |
+| 审查 PDF、评阅完整稿或指定部分 | [12 预审](references/12-review.md) |
 | 选刊、准备投稿材料或逐条返修 | [13 选刊与返修](references/13-submission.md) |
+
+完整审稿先从主要结论回查定义、数据和可能的反例。涉及跨页引文、验证范围或正交试验时，读[稿件证据与复算](references/checks/review.md)。命令结果只说明已检查的范围。
 
 处理 Word、英文润色、公式与引文时，先读[Word 保护和修改流程](references/checks/word.md)。先分清原稿缺陷和新增变化，按修改计划试核。仅在用户要求修改时另存副本，不覆盖原件，不将域转为纯文本。
 
