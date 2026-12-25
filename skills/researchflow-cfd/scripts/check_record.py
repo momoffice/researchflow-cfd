@@ -10,7 +10,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import sys
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, unquote_plus, urlsplit
 
 STATUSES = {"observed", "computed", "external", "inference", "pending", "unrun"}
 ROLES = {"input", "method", "output"}
@@ -54,8 +54,9 @@ def strict_json(raw):
 
 def fields(obj, required, optional=()):
     require(isinstance(obj, dict), "应为对象")
+    # Unknown keys are untrusted text, just like the values in a malformed record.
     require(set(required) <= obj.keys() <= set(required).union(optional),
-            "字段缺失或包含不支持的字段：" + str(sorted(obj)))
+            "字段缺失或包含不支持的字段")
 
 
 def text(v):
@@ -82,15 +83,50 @@ def regular_file(root: Path, relative: str) -> Path:
     return p
 
 
+CREDENTIAL_KEY = re.compile(
+    r"(?:api[ _-]?key|(?:(?:access|refresh|id)[ _-]?)?token|password|secret|auth(?:orization)?|"
+    r"jwt|session(?:[ _-]?id)?|cookie|private[ _-]?key|client[ _-]?secret|bearer|credentials?|"
+    r"口令|密码|(?:api[ _-]?)?密钥|私钥|凭据|验证码|令牌)",re.I)
+_ASSIGNMENT = re.compile(
+    r"(?<![a-z0-9_-])"+CREDENTIAL_KEY.pattern+r"""["'”’]?\s*[:=：＝]\s*(?:["'“‘]\s*)?[^\s"'“”‘’,;，。；]""",re.I)
+_AUTH_VALUE = re.compile(r"(?<![a-z0-9_-])(Bearer|Basic)\s+([a-z0-9._~+/=-]+)",re.I)
+
+
+def credential_assignment(raw):
+    """Return a location only. The caller must not print the matched text."""
+    match = _ASSIGNMENT.search(raw)
+    if match:
+        return match.start()
+    for match in _AUTH_VALUE.finditer(raw):
+        scheme, value = match.groups()
+        # A header with an explicit Authorization key was handled above. For
+        # bare schemes distinguish short test values and encoded tokens from prose.
+        value=value.rstrip(".")
+        if scheme.lower()=="bearer":
+            if value.lower() not in ("","of","token","credentials"):
+                return match.start()
+        elif value and (len(value)==1 or not value.isalpha() or not (value.islower() or value.istitle())):
+            return match.start()
+    return None
+
+
 def check_url(value):
     require(not re.search(r"[\s\x00-\x1f\\]", text(value)), "来源地址含空格或控制符")
-    u = urlsplit(value)
+    try:
+        u = urlsplit(value)
+    except ValueError:
+        raise RecordError("来源地址格式无效") from None
     require(u.scheme in {"http","https"} and u.hostname and u.username is None,
             "外部出处需提供无凭据的网页地址")
-    _ = u.port  # urlsplit validates the range only on access.
-    for key, _value in parse_qsl(u.query, keep_blank_values=True):
-        require(not re.fullmatch(r"(?i)(?:api[_-]?key|(?:access[_-]?)?token|password|secret)", key),
-                "来源地址不得附带凭据")
+    try:
+        _ = u.port
+    except ValueError:
+        raise RecordError("来源地址端口无效") from None
+    for part in (unquote(u.path),unquote_plus(u.query),unquote_plus(u.fragment)):
+        require(credential_assignment(part) is None,"来源地址不得附带凭据")
+    for query in (u.query,u.fragment.partition("?")[-1]):
+        for key,_value in parse_qsl(query.replace(";","&"),keep_blank_values=True):
+            require(not CREDENTIAL_KEY.fullmatch(key.strip()),"来源地址不得附带凭据")
 
 
 def check_source(item):

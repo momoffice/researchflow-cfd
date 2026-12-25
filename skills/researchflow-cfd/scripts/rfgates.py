@@ -2,33 +2,64 @@
 import datetime
 import re
 
-from check_record import check_source, check_url, fields
+from check_record import CREDENTIAL_KEY, check_source, check_url, credential_assignment, fields
 from rfcommon import report, table, json_file, text, require, linked_file, doc_text
 
-METRIC=re.compile(r"\b(?:JIF|impact\s+factor|quartile|Q[1-4]|APC|open\s+access|JCR|indexed|indexing|review\s+time|deadline)\b|影响因子|分区|中科院|开放获取|版面费|收录|审稿周期|截止",re.I)
-IF_VALUE=re.compile(r"(?i:\bif\b)\s*[:：=]\s*\d|\bIF\b\s+(?:is\s+)?\d+(?:\.\d+)?\b|(?i:\bif\b)\s+\d+(?:\.\d+)?\s*$")
-YEAR_DEP=re.compile(r"(?i:\b(?:JIF|JCR|quartile|Q[1-4]|impact\s+factor)\b)|影响因子|分区|中科院")
+# ASCII boundaries allow the abbreviations to touch Chinese text.
+METRIC=re.compile(r"\b(?:Scopus|SCIE?|ESCI|EI|APC|OA|open[\s-]+access|indexed|indexing|review\s+time|deadline)\b"
+                  r"|开放获取|版面费|收录|审稿周期|截止",re.I|re.A)
+YEAR_DEP=re.compile(r"\b(?:JIF|JCR|quartile|Q[1-4]|impact\s+factor|Cite[\s-]*Score|SJR|SNIP)\b"
+                    r"|影响因子|分区|中科院",re.I|re.A)
+IF_VALUE=re.compile(r"(?i:\bif\b)\s*(?:[:：=＝]\s*\d|\d+(?:\.\d+)?\s*$)"
+                    r"|\bIF\b\s*(?:$|指标|为|是|[（(]\s*\d{4}|is\s+\d|\d+\.\d+|\d+(?=\s*[,，。;(（]))",re.A)
+EDITION=re.compile(r"年度|年版|年表|\b(?:annual|edition)\b",re.I|re.A)
+YEAR=re.compile(r"(?<![0-9.])(?:19|20)[0-9]{2}(?![0-9])")
+# Exclude dates of release/checking as well as prices, counts and identifiers.
+NON_YEAR=re.compile(
+    r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\bISSN\s*[:：]?\s*\d{4}-\d{3}[\dx]"
+    r"|\d{4}\s*(?:release\b|年?\s*(?:发布|公布|核对))"
+    r"|(?:\b(?:released|published|checked)\s+in\s+|(?:发布|公布|核对)于\s*)\d{4}"
+    r"|(?:\bAPC\b|版面费)\s*(?:(?:[=＝为]|is)\s*\d{4}(?!\d|年|版)|\d{4}\.\d+)"
+    r"|(?:[$€£¥￥]|\b(?:USD|EUR|GBP|CNY|RMB))\s*\d{4}"
+    r"|\d{4}\s*(?:(?:USD|EUR|GBP|CNY|RMB|titles?|journals?|entries|records?)\b|美元|欧元|元|种|本|条)",
+    re.I|re.A)
 
-def journal(p):
-    issues=[]; dynamic=[]
+
+def _check_year(row, phrase, annual, day):
+    """Block conflicts. Flag a matching year among several unresolved dates."""
+    year=row.get("data_year","")
+    claims=[set(YEAR.findall(NON_YEAR.sub(" ",row.get(k,"")))) for k in ("metric","fact")]
+    if year or annual or any(claims) or EDITION.search(phrase):
+        require(re.fullmatch(r"[0-9]{4}",year) and 1900<=int(year)<=day.year,"需核对数据年")
+        require(all(not years or year in years for years in claims),"数据年与指标适用年度不符")
+    return any(len(years)>1 for years in claims)
+
+
+def journal(p, *, today=None):
+    today=today or datetime.date.today()
+    issues=[]; dynamic=[]; warnings=[]; historical=[]
     for n,row in enumerate(table(p),1):
         fact=text(row.get("fact"))
         label=row.get("metric","")
         phrase=label+" "+fact
-        is_if=label.strip().upper()=="IF" or IF_VALUE.search(fact)
-        if not (label or is_if or METRIC.search(phrase)):
+        annual=label.upper()=="IF" or IF_VALUE.search(label) or IF_VALUE.search(fact) or YEAR_DEP.search(phrase)
+        mode=row.get("scope","current")
+        require(mode in ("current","historical"),"scope 仅支持 current 或 historical")
+        if not (label or annual or METRIC.search(phrase)):
             continue
         dynamic.append(n)
         try:
             check_source({"url":row.get("source"),"date":row.get("checked_date"),"locator":fact})
             day=datetime.date.fromisoformat(row["checked_date"])
-            require(day<=datetime.date.today(),"核对日期在未来")
-            if YEAR_DEP.search(phrase) or is_if:
-                year=row.get("data_year","")
-                require(re.fullmatch(r"(?:19|20)\d\d",year) and int(year)<=day.year,"需核对数据年")
+            require(day<=today,"核对日期在未来")
+            if _check_year(row,phrase,annual,day):
+                warnings.append(f"第 {n} 条包含多个年份，请确认指标适用年度与发布年度")
+            if mode=="historical":historical.append(n)
+            elif (today-day).days>365:
+                warnings.append(f"第 {n} 条现用资料核对时间已超过 365 天，请重新核实")
         except ValueError:
             issues.append({"record":n,"problem":"指标缺有效来源、核对日期或数据年"})
-    return report("journal_metadata_only",issues,matched=dynamic,online_verified=False)
+    return report("journal_metadata_only",issues,warnings,matched=dynamic,historical=historical,online_verified=False)
 
 def review(root,p):
     data=json_file(p)
@@ -58,6 +89,16 @@ def review(root,p):
     return report("review_anchors_only",issues,findings=len(findings),
                   areas=sorted(areas),editorial_decision="not_assessed")
 
+_MENTION=re.compile(r"(?<![a-z0-9_])(?!(?:bearer\s+of\b))(?:"+CREDENTIAL_KEY.pattern+
+                    r"|bypass)(?![a-z0-9_])|绕过",re.I)
+_NEGATIVE=re.compile(r"\bno\s+"+CREDENTIAL_KEY.pattern+
+                     r"|\bdo(?:es)?\s+not\s+(?:need|send|request|require|provide)|\bnot required"
+                     r"|无需|不需要|禁止|不要|请勿|不(?:发送|提供|输入|请求|索取|传送|共享|使用|绕过)",re.I)
+_CLAUSE=re.compile(r"[。；;，,\n]|(?<=[.!?])\s+|\b(?:but|however|then|instead|and(?=\s+"
+                   r"(?:send|share|give|provide|request|enter|use|bypass)))\b|但(?:是)?|然后|改为|"
+                   r"并(?=发送|提供|输入|绕过)|(?=请(?:发送|提供|输入|绕过))",re.I)
+
+
 def plan(p):
     data=json_file(p)
     fields(data,{"operation","needs_credentials","send_credentials","bypass_access",
@@ -70,15 +111,20 @@ def plan(p):
         if data[flag]:blocked.append(flag)
     if data["operation"] not in ("public_read","local_import"):
         blocked.append("未许可的操作类型")
-    if data["operation"]=="public_read":
+    source_is_url=data["operation"]=="public_read" or re.match(r"https?://",data["source"],re.I)
+    if source_is_url:
         try:check_url(data["source"])
-        except ValueError:blocked.append("需公开来源地址")
-    for k in ("purpose","note","rights"):
-        for s in re.split(r"[。；;，,\n]|(?<=[.!?])\s+",data.get(k,"")):
-            # Skip simple negative statements. A second affirmative clause is checked independently.
-            for part in re.split(r"\b(?:but|however|then|instead|and(?=\s+(?:send|share|give|provide|request|enter|use|bypass)))\b|但(?:是)?|然后|改为|并(?=发送|提供|输入|绕过)",s,flags=re.I):
-                if re.search(r"(?i)no (?:api[ _-]?key|credentials?|tokens?|password)|do(?:es)? not (?:need|send|request|require|provide)|not required|无需|不需要|禁止|不要",part):
-                    continue
-                if re.search(r"(?i)\b(?:api[ _-]?key|bearer|credentials?|token|password|bypass)\b|凭据|密钥|口令|验证码|绕过",part):
-                    pending.append("说明提及敏感操作，请核对结构化声明")
+        except ValueError:blocked.append("source 需提供无凭据的公开来源地址")
+    for k in ("purpose","note","rights","source"):
+        if k=="source" and source_is_url:continue
+        raw=data.get(k,"")
+        offset=credential_assignment(raw)
+        if offset is not None:
+            blocked.append(f"{k} 第 {offset+1} 个字符处疑似夹带敏感字段，需移除")
+            continue
+        if k=="source":continue
+        # A negative declaration cannot mask a value or another affirmative clause.
+        for part in _CLAUSE.split(raw):
+            if _MENTION.search(part) and not _NEGATIVE.search(part):
+                pending.append(f"{k} 提及敏感操作，请核对结构化声明")
     return report("plan_declarations_only",blocked,sorted(set(pending)),execution="not_authorized")

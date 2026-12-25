@@ -315,7 +315,7 @@ class Axis(Local):
 class Commands(Local):
     def cli(self,cmd,p,*more):
         flags=["--case","demo","--unit","m","--probe","P1","--quantity","h"] if cmd=="fft" else []
-        return subprocess.run([sys.executable,"-IB","-X","utf8",str(SK/"scripts/rfcheck.py"),cmd,
+        return subprocess.run([sys.executable,"-IBS" if sys.flags.no_site else "-IB","-X","utf8",str(SK/"scripts/rfcheck.py"),cmd,
             "--root",str(self.tmp),p.name,"--purpose","exercise",*flags,*more],capture_output=True,
             encoding="utf8",timeout=12)
 

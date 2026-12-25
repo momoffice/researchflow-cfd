@@ -150,6 +150,50 @@ class Numbered(unittest.TestCase):
 
 
 class Fields(unittest.TestCase):
+    @staticmethod
+    def group(ids,display,library="example"):
+        code=cite(ids,display).replace("<record>",'<record><foreign-keys><key db-id="'+library+'"/></foreign-keys>')
+        return para(*field(code,display))
+
+    def test_merged_conflict_with_single_in_either_order(self):
+        a=self.group((10,),"[2]")
+        b=self.group((20,99),"[1, 2]")
+        for x,y in ((a,b),(b,a)):
+            result=audit(x,y,"References","1. A","2. B")
+            self.assertTrue(any("合并" in s for s in result["issues"]))
+
+    def test_merged_reordered_records_are_not_ordinal(self):
+        a=self.group((10,),"[2]")
+        for seq in [(20,10),(10,20)]:
+            result=audit(a,self.group(seq,"[1,2]"),"References","1. A","2. B")
+            self.assertFalse(result["issues"]+result["warnings"])
+
+    def test_merged_same_numbers_incompatible_sets(self):
+        a=self.group((10,20),"[1,2]")
+        result=audit(a,self.group((10,99),"[1, 2]"),"References","1. A","2. B")
+        self.assertTrue(any("合并" in s for s in result["issues"]))
+        result=audit(a,self.group((20,10),"[1, 2]"),"References","1. A","2. B")
+        self.assertFalse(result["issues"]+result["warnings"])
+
+    def test_merged_library_or_metadata_uncertain(self):
+        for library in ("other",""):
+            result=audit(self.group((10,),"[2]"),self.group((20,99),"[1,2]",library),
+                         "References","1. A","2. B")
+            self.assertTrue(result["warnings"])
+            self.assertFalse(result["issues"])
+
+    def test_merged_ambiguous_bibliography_context(self):
+        result=audit(self.group((10,),"[2]"),"References","1. A","2. B","Appendix",
+                     self.group((20,99),"[1,2]"),"References","3. C")
+        self.assertFalse(any("合并" in s for s in result["issues"]))
+        self.assertTrue(any("编号上下文" in s for s in result["warnings"]))
+
+    def test_merged_only_unique_difference_can_propagate(self):
+        # Single 1 and group 1+2 require record 20 for 2, absent in group 2+3.
+        result=audit(self.group((10,),"[1]"),self.group((20,10),"[1,2]"),
+                     self.group((30,99),"[2,3]"),"References","1. A","2. B","3. C")
+        self.assertTrue(any("合并" in s for s in result["issues"]))
+
     def test_multirecord(self):
         d=audit(para("A ",*field(cite((12,13),"[1, 2]"),"[1,2]")),
                 para(*field(" ADDIN EN.REFLIST ","1. B\n2. C")))

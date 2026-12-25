@@ -1,21 +1,28 @@
 """Local bibliography parsing. Report candidates, never delete entries."""
 import re
 import unicodedata as ud
-from collections import defaultdict
 from urllib.parse import unquote
 from rfcommon import load_text, table, json_file, report, require
 
+_DOI_HOST=re.compile(r"(?i)^(?:https?://)?(?:dx\.)?doi\.org/")
+_TAIL=".,;:"
+
+
 def doi_key(value):
-    s=re.sub(r"(?i)^\s*(?:doi\s*:\s*)?(?:https?://(?:dx\.)?doi\.org/)?","",value.strip())
-    if re.search(r"(?i)https?://",value):
-        s=unquote(s.split("?",1)[0].split("#",1)[0])
+    """Case-fold the DOI, retaining possible suffix punctuation in the exact key."""
+    s=re.sub(r"(?i)^doi\s*:\s*","",value.strip())
+    host=_DOI_HOST.match(s)
+    if host:
+        s=unquote(s[host.end():].split("?",1)[0].split("#",1)[0])
     s=s.strip().casefold()
     return s if re.fullmatch(r"10\.\d{4,9}/\S+",s) else ""
+
 
 def title_key(s):
     return re.sub(r"[\W_]+","",ud.normalize("NFKC",s).casefold())
 
-def ris(data):
+
+def _ris(data):
     row={}; last=None; start=1; errors=[]
     for n,line in enumerate(data.splitlines(),1):
         if not line.strip():continue
@@ -28,94 +35,135 @@ def ris(data):
             continue
         tag,val=m[1].lower(),m[2].strip()
         if tag=="ty" and (row or errors):
-            yield start,row,errors+["缺 ER"]
+            yield start,n-1,row,errors+["缺 ER"]
             row={}; errors=[]
         if not row:start=n
         if tag=="er":
-            yield start,row,errors+([] if row.get("ty") else ["缺 TY"])
+            yield start,n,row,errors+([] if row.get("ty") else ["缺 TY"])
             row={}; errors=[];last=None
         else:
             row.setdefault(tag,[]).append(val)
             last=tag
-    if row or errors:yield start,row,errors+["缺 ER"]
+    if row or errors:yield start,n,row,errors+["缺 ER"]
 
-def string_at(s,i):
+
+_MONTHS=set("jan feb mar apr may jun jul aug sep oct nov dec".split())
+_HEADER=re.compile(r"@([A-Za-z]+)\s*([{(])")
+_KEY=re.compile(r"\s*([^=,\s{}()@]+)\s*,")
+_FIELD=re.compile(r"([A-Za-z][\w:-]*)\s*=")
+_BARE=re.compile(r'[^,\s#{}()@"=%]+')
+# Only after an actual parse error, restart at a plausible record with a key.
+_RECOVER=re.compile(r"(?m)(?:^|(?<=[}),=]))[ \t]*(@[A-Za-z]+\s*[{(]\s*[^=,\s{}()@]+\s*,)")
+
+
+def _gap(s,i):
+    while i<len(s):
+        if s[i].isspace():i+=1
+        elif s[i]=="%":
+            i=s.find("\n",i)
+            if i<0:return len(s)
+        else:break
+    return i
+
+
+def string_at(s,i,field=""):
+    """Read one literal. The caller handles concatenation and unresolved macros."""
+    if i>=len(s):raise ValueError("字段值缺失")
     opener=s[i]
     if opener not in '{"':
-        m=re.match(r'[^,\s#})]+',s[i:])
+        m=_BARE.match(s,i)
         if not m:raise ValueError("字段值缺失")
-        if not m[0].isdecimal():raise ValueError("宏或非标准值需人工展开")
-        return m[0],i+len(m[0])
-    level=0
+        known=m[0].isdecimal() or field=="month" and m[0].casefold() in _MONTHS
+        return (m[0] if known else None),m.end()
+    depth=0
     j=i+1
     while j<len(s):
         ch=s[j]
         if ch=='\\':j+=2;continue
-        if ch=='{':level+=1
+        if ch=='{':depth+=1
         elif ch=='}':
-            if level==0 and opener=='{':return s[i+1:j],j+1
-            level-=1
-        elif ch=='"' and level==0 and opener=='"':return s[i+1:j],j+1
+            if depth==0:
+                if opener=='{':return s[i+1:j],j+1
+                raise ValueError("引号内括号不配对")
+            depth-=1
+        elif ch=='"' and depth==0 and opener=='"':return s[i+1:j],j+1
         j+=1
     raise ValueError("括号或引号未闭合")
 
-def bibtex(data):
-    # Separate records before parsing fields so a damaged record cannot swallow the next one.
-    markers=list(re.finditer(r'(?m)(?:^[ \t]*|(?<=[})])[ \t]*)@([A-Za-z]+)\s*([{(])',data))
-    def gap(s,i):
-        while i<len(s):
-            if s[i].isspace():i+=1
-            elif s[i]=="%":
-                i=s.find("\n",i)
-                if i<0:return len(s)
-            else:break
-        return i
-    if not markers:
-        yield 1,{},["没有可识别的 BibTeX 条目"]
-        return
-    prefix=data[:markers[0].start()]
-    for n,line in enumerate(prefix.splitlines(),1):
-        if line.lstrip().startswith("@"):
-            yield n,{},["条目开头不完整，需回查原文"]
-    offset=0; lineno=1
-    for k,m in enumerate(markers):
-        lineno+=data.count("\n",offset,m.start());offset=m.start()
-        if m[1].lower() in ("comment","preamble","string"):continue
-        s=data[m.end():markers[k+1].start() if k+1<len(markers) else None]
-        closing='}' if m[2]=='{' else ')'
-        row={};errors=[]
-        try:
-            i=s.index(",")+1
-            key=s[:i-1].strip()
-            if not key or re.search(r"[=\s{}]",key):raise ValueError("引用键异常")
-            row["key"]=[key]
-            while True:
-                i=gap(s,i)
-                if s[i]==closing:
-                    if gap(s,i+1)<len(s):errors.append("条目后有未解析文本")
-                    break
-                label=re.match(r"([a-zA-Z][\w:-]*)\s*=\s*",s[i:])
-                if not label:raise ValueError("字段语法错误")
-                i+=label.end()
-                name=label[1].lower()
-                val,i=string_at(s,i)
-                i=gap(s,i)
-                while s[i]=='#':
-                    add,i=string_at(s,gap(s,i+1))
-                    val+=add
-                    i=gap(s,i)
-                if name in row:errors.append("重复字段 "+name)
-                row.setdefault(name,[]).append(" ".join(val.split()))
-                if s[i]==',':i+=1
-                elif s[i]!=closing:raise ValueError("缺少字段分隔符")
-        except (IndexError,ValueError) as exc:
-            errors.append(str(exc) or "条目截断")
-        yield lineno,row,errors
 
-def rows(p):
+def _directive(s,i,closing):
+    """Skip a complete @comment, @string or @preamble, never its literal contents."""
+    while i<len(s):
+        i=_gap(s,i)
+        if i==len(s):break
+        if s[i]==closing:return i+1
+        if s[i] in '{"':
+            _,i=string_at(s,i,"")
+        else:
+            i+=2 if s[i]=='\\' else 1
+    raise ValueError("BibTeX 指令未闭合")
+
+
+def _entry(s,i,closing,row,errors):
+    key=_KEY.match(s,i)
+    if not key:raise ValueError("引用键异常")
+    row["key"]=[key[1]]
+    i=key.end()
+    while i<len(s):
+        i=_gap(s,i)
+        if i>=len(s):break
+        if s[i]==closing:return i+1
+        label=_FIELD.match(s,i)
+        if not label:raise ValueError("字段语法错误")
+        name=label[1].lower()
+        begin=i=_gap(s,label.end())
+        parts=[]
+        while True:
+            literal,i=string_at(s,i,name)
+            parts.append(literal)
+            i=_gap(s,i)
+            if i>=len(s) or s[i]!='#':break
+            i=_gap(s,i+1)
+        if name in row:errors.append("重复字段 "+name)
+        if None in parts:
+            errors.append(f"字段 {name} 含未解析宏或非标准值，请人工展开")
+            row.setdefault("unresolved:"+name,[]).append(s[begin:i].strip())
+        else:
+            row.setdefault(name,[]).append(" ".join("".join(parts).split()))
+        if i>=len(s):break
+        if s[i]==',':i+=1
+        elif s[i]!=closing:raise ValueError("缺少字段分隔符")
+    raise ValueError("条目截断")
+
+
+def _bibtex(data):
+    """Only inspect top-level headers. A literal may contain a line starting with '@'."""
+    i=0;line=1;cursor=0
+    while (i:=_gap(data,i))<len(data):
+        start=i
+        line+=data.count("\n",cursor,start)
+        cursor=start
+        row={};errors=[]
+        m=_HEADER.match(data,start)
+        try:
+            if not m:raise ValueError("条目开头不完整，需回查原文")
+            closing='}' if m[2]=='{' else ')'
+            if m[1].casefold() in {"comment","preamble","string"}:
+                i=_directive(data,m.end(),closing)
+                continue
+            i=_entry(data,m.end(),closing,row,errors)
+        except ValueError as exc:
+            errors.append(str(exc))
+            restart=_RECOVER.search(data,start+1)
+            i=restart.start(1) if restart else len(data)
+        end=line+data[start:i].rstrip().count("\n")
+        yield line,end,row,errors
+
+
+def _rows(p):
     ext=p.suffix.lower()
-    if ext==".ris":yield from ris(load_text(p));return
-    if ext in {".bib",".bibtex"}:yield from bibtex(load_text(p));return
+    if ext==".ris":yield from _ris(load_text(p));return
+    if ext in {".bib",".bibtex"}:yield from _bibtex(load_text(p));return
     if ext in {".csv",".tsv"}:data=table(p)
     elif ext==".json":
         data=json_file(p)
@@ -129,50 +177,97 @@ def rows(p):
             name=key.strip().lower()
             require(name and name not in fields, f"第 {no} 条题录有空字段名或规范化后重名的字段")
             fields[name]=[str(x) for x in (v if isinstance(v,list) else [v]) if x is not None]
-        yield no,fields,[]
+        yield no,no,fields,[]
+
+
+def _without_end(items):
+    # Preserve the public 1.0 iterator contract.
+    for start,_,row,errors in items:yield start,row,errors
+
+
+def ris(data):
+    yield from _without_end(_ris(data))
+
+
+def bibtex(data):
+    yield from _without_end(_bibtex(data))
+
+
+def rows(p):
+    yield from _without_end(_rows(p))
+
+_TITLES=("title","ti","t1","document title","article title","item title")
+_YEARS=("year","py","y1","publication year")
+_AUTHORS=("au","a1","author","authors","author full names")
+_DOI=("doi","do","di")
+_LINKS=("url","ur","l3")
+
+
+def _record(row,flags):
+    def get(keys):
+        return [v.strip() for k in keys for v in row.get(k,[]) if v.strip()]
+
+    titles=list(dict.fromkeys(get(_TITLES)))
+    years=list(dict.fromkeys(get(_YEARS)))
+    title=next(iter(titles),"")
+    if len(titles)>1:flags.append("同一记录含不同题名，需核对原始字段")
+    if len({y[:4] for y in years})>1:flags.append("同一记录含不同出版年，需核对原始字段")
+    # L3/URL fields can contain unrelated links. Only index DOI-shaped values.
+    urls=[v for v in get(_LINKS) if doi_key(v) or _DOI_HOST.match(v)]
+    raw=get(_DOI)+urls
+    keys={doi_key(v) for v in raw}
+    if "" in keys:
+        flags.append("DOI 格式待核")
+        keys.remove("")
+    if not title_key(title):flags.append("无有效题名")
+    if not keys:flags.append("缺有效 DOI")
+    doi=next(iter(keys)) if len(keys)==1 else ""
+    # Terminal punctuation is legal in a DOI. It is a search hint, not an edit.
+    hints={doi_key(k.rstrip(_TAIL)) for k in keys}
+    hint=next(iter(hints)) if len(hints)==1 else ""
+    if any(k!=k.rstrip(_TAIL) for k in keys):
+        flags.append("DOI 尾部含疑似句末标点，保留原值，需核对原文")
+    if len(keys)>1 and not hint:flags.append("DOI 冲突")
+    fields={k:v for k,v in row.items() if k in (*_TITLES,*_YEARS,*_AUTHORS,*_DOI,"month")
+            or k.startswith("unresolved:")}
+    for name in _LINKS:
+        found=[v for v in get([name]) if v in urls]
+        if found:fields[name]=found
+    record=dict(key=next(iter(get(["key"])),""),doi=doi,title=title,
+                authors=get(_AUTHORS),year=next(iter(years),""),
+                raw_dois=raw,field_sources=fields)
+    if len(titles)>1:record["title_variants"]=titles
+    if len(years)>1:record["year_variants"]=years
+    if hint and hint!=doi:record["doi_candidate"]=hint
+    return record,hint
+
 
 def audit(paths):
-    records=[]; warnings=[]; pairs=set(); indices=defaultdict(list)
+    records=[];warnings=[];pairs=set();indices={}
     for seq,p in enumerate(paths,1):
         count=0
-        for loc,row,flags in rows(p):
+        for loc,end,row,flags in _rows(p):
             count+=1
-            def get(*keys):
-                return [v.strip() for k in keys for v in row.get(k,[]) if v.strip()]
-            def one(*keys):return next(iter(get(*keys)),"")
-            titles=get("title","ti","t1")
-            title=titles[0] if titles else ""
-            if len(set(titles))>1:flags.append("同一记录含不同题名，需核对原始字段")
-            raw=get("doi","do")
-            urls=[u for u in get("url","ur") if re.match(r"(?i)https?://(?:dx\.)?doi\.org/",u)]
-            dois=[doi_key(v) for v in raw+urls]
-            keys=set(dois)-{""}
-            if len(keys)>1:flags.append("DOI 冲突")
-            if "" in dois:flags.append("DOI 格式待核")
-            if not title_key(title):flags.append("无有效题名")
-            if not keys:flags.append("缺有效 DOI")
-            doi=next(iter(keys)) if len(keys)==1 else ""
             idx=len(records)
+            rec,hint=_record(row,flags)
             if flags:warnings.append({"record":idx+1,"reasons":flags})
-            rec=dict(id=idx+1,file=seq,location=loc,key=one("key"),doi=doi,title=title,
-                     authors=get("au","a1","author","authors"),year=one("year","py","y1"))
-            if len(set(titles))>1:rec["title_variants"]=list(dict.fromkeys(titles))
+            rec.update(id=idx+1,file=seq,location=loc,end_location=end)
             records.append(rec)
-            for attr,key in [("doi",doi),("title",title_key(title))]:
-                if key:
-                    prior=indices[attr,key]
-                    if prior:
-                        # Link to a stable representative instead of quadratic pairs.
-                        pairs.add((prior[0],idx))
-                    prior.append(idx)
+            # Keep the first representative per index, including the exact DOI.
+            for attr,key in [("doi",rec["doi"]),("hint",hint),("title",title_key(rec["title"]))]:
+                if not key:continue
+                prior=indices.setdefault((attr,key),idx)
+                if prior!=idx:pairs.add((prior,idx))
         require(count,"文献文件没有可处理条目")
     candidates=[]
     for i,j in sorted(pairs):
         a,b=records[i],records[j]
         sd=a["doi"] and a["doi"]==b["doi"]
         st=title_key(a["title"])==title_key(b["title"])
+        da,db=[rec.get("doi_candidate",rec["doi"]) for rec in (a,b)]
         if sd and st:why="same_doi"
         elif sd:why="doi_title_conflict"
+        elif da and da==db:why="doi_punctuation_candidate"
         elif a["doi"] and b["doi"]:why="title_doi_conflict"
         else:why="title_only"
         candidates.append([i+1,j+1,why])

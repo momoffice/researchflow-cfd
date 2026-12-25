@@ -48,7 +48,7 @@ class Runtime(Local):
             self.assertEqual(doctor.runtime()["state"],"unconfirmed")
     def test_local_move(self):
         p=shutil.copytree(SK,self.tmp/"独立副本")
-        r=subprocess.run([sys.executable,"-IB","-X","utf8",str(p/"scripts/rfcheck.py"),"doctor"],cwd=self.tmp,
+        r=subprocess.run([sys.executable,"-IBS" if sys.flags.no_site else "-IB","-X","utf8",str(p/"scripts/rfcheck.py"),"doctor"],cwd=self.tmp,
                          encoding="utf8",capture_output=True,timeout=12)
         self.assertEqual(r.returncode,0,r.stderr)
         self.assertGreater(json.loads(r.stdout)["local_links"],12)

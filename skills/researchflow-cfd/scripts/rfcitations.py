@@ -1,5 +1,5 @@
 """Offline checks of numbered Word citations. No field refresh or bibliography repair."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import re
 from xml.etree import ElementTree as ET
 
@@ -9,7 +9,7 @@ SEPARATOR = re.compile(r"[,，、;；]")
 DASH = r"[-–—−‑~～]"
 ITEM = re.compile(r"([0-9]{1,4})(?:\s*" + DASH + r"\s*([0-9]{1,4}))?")
 OTHER = re.compile(r"(?:\b(?:eqs?|equations?|figs?|figures?|tables?|sections?|appendix|interval|range)\.?"
-                   r"|方程(?:式)?|式|图|表|区间|∈)\s*$",re.I)
+                   r"|方程(?:式)?|(?<![方格模样形显隐正])式|图|表|区间|∈)\s*$",re.I)
 JOIN = re.compile(r"[\s,，、;；&–—-]*(?:and|or|to|through|和|与|至|及)?\s*",re.I)
 HEADING = re.compile(r"(?:\d+[.)、]?\s*)?(?:references?|bibliography|(?:works|literature)\s+cited|参考文献)\s*[:：]?",re.I)
 AFTER = re.compile(r"(?:appendi(?:x|ces)\b|supplementary (?:information|material)|"
@@ -156,11 +156,11 @@ def _endnote(pos,code,shown,issues,warnings):
         if not title or not (recid or short):
             warnings.append(tag+" 内嵌题名或记录号不全")
         key=rec.find("foreign-keys/key")
-        db=key.get("db-id","") if key is not None else ""
+        db=key.get("db-id","").strip() if key is not None else ""
         records.append(dict(paragraph=pos,record_id=recid or short,library=db,title=title,year=year))
     if displays:
         parsed=[_display(d) for d in displays]
-        if shown and all(parsed) and [i for group in parsed for i in group]!=shown:
+        if shown and all(parsed) and sorted(i for group in parsed for i in group)!=sorted(shown):
             issues.append(tag+" 内嵌 DisplayText 与正文显示编号不一致")
         elif shown and not all(parsed):
             warnings.append(tag+" 的 DisplayText 非标准编号形式，请核对显示结果")
@@ -186,10 +186,58 @@ def _plain(line,pos,warnings):
             warnings.append(f"第 {pos} 段方括号内数字范围异常或含零，未纳入引文")
 
 
+def _merged_groups(groups,ambiguous,issues,warnings):
+    """Check consistency without assigning a number from the XML record order.
+
+    A number and a record can correspond only if they occur in exactly the
+    same groups. Matching multiplicities of these signatures tests whether
+    any bijection exists, even with no single citations. A repeated signature
+    remains ambiguous and is never used as an individual mapping.
+    """
+    if ambiguous:
+        if groups:warnings.append("多组参考文献的编号上下文不确定，请分区核对 EndNote 引文")
+        return
+    libraries=defaultdict(list)
+    comparing_merged=len(groups)>1 and any(len(g[1])>1 for g in groups)
+    for position,ids,records in groups:
+        if not ids or len(ids)!=len(records) or any(not x["record_id"] or not x["title"] for x in records):
+            continue
+        dbs={r["library"] for r in records}
+        if len(dbs)!=1:
+            warnings.append(f"第 {position} 段涉及不同或不明文献库，需人工核对")
+            continue
+        db=next(iter(dbs))
+        if not db and comparing_merged:
+            warnings.append("EndNote 合并引文的文献库标识不全，无法确认同库映射")
+            continue
+        keys={r["record_id"] for r in records}
+        if len(keys)!=len(ids):
+            issues.append(f"第 {position} 段合并引文内 EndNote 记录号重复")
+            continue
+        libraries[db].append((position,ids,keys))
+    if len(libraries)>1:warnings.append("检测到不同文献库，未跨库匹配 EndNote 编号")
+    for rows in libraries.values():
+        if len(rows)<2 or all(len(row[1])==1 for row in rows):continue
+        numbers=defaultdict(list)
+        records=defaultdict(list)
+        for j,(_,ids,keys) in enumerate(rows):
+            for num in set(ids):numbers[num].append(j)
+            for key in keys:records[key].append(j)
+        left=Counter(map(tuple,numbers.values()))
+        right=Counter(map(tuple,records.values()))
+        if left!=right:
+            bad=set(left-right)|set(right-left)
+            positions=sorted({rows[j][0] for signature in bad for j in signature})
+            issues.append(f"第 {positions} 段同库合并引文的编号与 EndNote 记录集合冲突")
+
+
 def audit_citations(root):
     """Return JSON-serializable, local findings for the Word main story."""
     issues=[];warnings=[]
     lines,fields=_project(root,issues,warnings)
+    ambiguous=(sum(1 for _,line,_,_ in lines if HEADING.fullmatch(line))>1 or
+               sum(kind in ("reflist","bibliography") for _,kind,_,_ in fields)>1)
+    merged=[]
     calls=defaultdict(list); entries=defaultdict(list)
     records=[]; ids_by_key={}; keys_by_id={}; title_by_key={}
     def note(pos,ids):
@@ -203,6 +251,7 @@ def audit_citations(root):
         elif display.strip():warnings.append(f"第 {pos} 段引文并非可解析的数字编号，需人工核对")
         if kind!="endnote":continue
         items=_endnote(pos,code,ids,issues,warnings)
+        merged.append((pos,ids,items))
         records.extend(items)
         for rec in items:
             if not rec["record_id"]:continue
@@ -210,13 +259,14 @@ def audit_citations(root):
             title=rec["title"].casefold()
             if title and title_by_key.setdefault(key,title)!=title:
                 issues.append(f"第 {pos} 段 EndNote 同一记录号对应不同题名")
-            if len(ids)==len(items)==1:
+            if len(ids)==len(items)==1 and not ambiguous:
                 num=ids[0]
-                if keys_by_id.setdefault(num,key)!=key:
+                if keys_by_id.setdefault((key[0],num),key)!=key:
                     issues.append(f"第 {pos} 段同一引文 [{num}] 对应不同 EndNote 记录")
                 if ids_by_key.setdefault(key,num)!=num:
                     issues.append(f"第 {pos} 段同一 EndNote 记录对应多个引文编号")
 
+    _merged_groups(merged,ambiguous,issues,warnings)
     heading=False;section_seen=False
     for pos,line,bib,auto in lines:
         if not line:continue

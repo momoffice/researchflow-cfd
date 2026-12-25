@@ -4,10 +4,11 @@ Only the main document is inspected. No OLE activation or formula evaluation.
 """
 import re
 from collections import Counter, defaultdict
+from rfcommon import paragraph_text_nodes
 
 
 LABEL = {"equations": "公式", "figures": "图", "tables": "表"}
-HEAD = re.compile(r"(?<![A-Za-z])(?:eq(?:uation)?s?|formula(?:e|s)?|fig(?:ure)?s?|tab(?:le)?s?)(?![A-Za-z])\.?|公式|(?<!方)式|图|表", re.I)
+HEAD = re.compile(r"(?<![A-Za-z])(?:eq(?:uation)?s?|formula(?:e|s)?|fig(?:ure)?s?|tab(?:le)?s?)(?![A-Za-z])\.?|公式|(?<![方格模样形显隐正])式|图|表", re.I)
 NUMBER = re.compile(r"(?:\(\s*(\d{1,6})\s*\)|\[\s*(\d{1,6})\s*\]|(\d{1,6}))(?!\d|\.\d)")
 CONT = re.compile(r"\s*(?:(?:,|、)\s*(?:and\s+)?|and\b|&|和|及|[-−–—~至]|to\b)\s*",re.I)
 STANDALONE = re.compile(r"(?:\((\d{1,6})\)|\[(\d{1,6})\])")
@@ -120,7 +121,7 @@ def _read_document(root,issues,warnings):
         elif tag==w+"hyperlink" and node.get(w+"anchor"):
             fields.append((n,'REF "'+node.get(w+"anchor")+'"',"","anchor"))
         elif tag==w+"fldSimple":
-            fields.append((n,node.get(w+"instr",""),"".join(t.text or "" for t in node.iter(w+"t")),"simple"))
+            fields.append((n,node.get(w+"instr",""),"".join(t.text or "" for t in paragraph_text_nodes(node)),"simple"))
         elif tag==w+"fldChar":
             action=node.get(w+"fldCharType","")
             if action=="begin":stack.append([n,[],None])

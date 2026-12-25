@@ -8,7 +8,7 @@ from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
 from zipfile import ZipFile, ZIP_STORED, ZIP_DEFLATED
-from rfcommon import require
+from rfcommon import require, word_projection, paragraph_nodes, paragraph_text_nodes
 from rfcitations import HEADING as BIB_HEADING
 
 W="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -90,48 +90,83 @@ def _caption(content):
 
 
 def protected(root,styles):
-    """Return 1-based w:p locks. Protect fields/ranges spanning multiple paragraphs."""
-    ps=list(root.iter(w("p")))
+    """Classify logical paragraphs and individual text nodes in document order.
+
+    A field's displayed text is often an ordinary sibling run. Track the full
+    begin..end interval including nested fields and results after "separate".
+    Only direct children of a plain run in a direct body paragraph can qualify.
+    """
     direct=set(root.findall(w("body")+"/"+w("p")))
     locks={}
-    depth=0
-    ranges=set()
+    stack=[]
     bibliography=False
-    tags={"bookmarkStart":"bookmarkEnd","commentRangeStart":"commentRangeEnd",
-          "permStart":"permEnd","moveFromRangeStart":"moveFromRangeEnd","moveToRangeStart":"moveToRangeEnd"}
-    bynode={p:i for i,p in enumerate(ps,1)}
-    hidden={w(t) for t in ('vanish','webHidden','specVanish','vertAlign','rPrChange','pPrChange','numPr','sectPr','ins','del')}
-    def visit(node):
-        nonlocal depth,bibliography
-        tag=node.tag.split("}")[-1]
+    bynode={p:i for i,p in enumerate(root.iter(w("p")),1)}
+    mc="{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent"
+    starts={w(s+"Start"):w(s+"End") for s in
+            ("bookmark","commentRange","perm","moveFromRange","moveToRange")}
+    ends=set(starts.values())
+    simple={w(t) for t in ("rPr","t","lastRenderedPageBreak")}
+    inline=simple|{w(t) for t in ("fldChar","instrText","drawing","object","pict",
+                                   "commentReference","footnoteReference","endnoteReference")}|{mc}
+    allowed={w(t) for t in ("pPr","r","proofErr","fldSimple","hyperlink","bookmarkStart",
+                             "bookmarkEnd","commentRangeStart","commentRangeEnd")}
+    allowed.update(("{"+M+"}oMath",mc))
+    whole={w(t) for t in ("rPrChange","pPrChange","numPr","sectPr","ins","del","moveFrom","moveTo")}
+    special={w(t) for t in ("i","iCs","b","bCs","rStyle","vanish","webHidden","specVanish",
+                            "vertAlign","position","caps","smallCaps","rtl","strike","dstrike","em")}
+    # Candidate nodes are removed again if any later event locks their paragraph.
+    candidates={}
+
+    def classify(p,i):
+        nonlocal bibliography
+        if p not in direct:return "表格、文本框或嵌套内容"
+        content="".join(t.text or "" for t in paragraph_text_nodes(p)).strip()
+        if BIB_HEADING.fullmatch(content):bibliography=True
+        style=p.find(w("pPr")+"/"+w("pStyle"))
+        name=style.get(w("val"),"") if style is not None else ""
+        name=name+" "+styles.get(name,"")
+        if bibliography or re.search(r"(?i)bibliography|reference|endnote|caption|equation|题注|公式|参考文献",name):
+            return "题注或文献"
+        if _caption(content):return "可能的题注"
+        if stack:return "域或跨段标记"
+        if any(x.tag not in allowed for x in p):return "复杂段落标记"
+        if any(x.tag in whole or (x.tag==mc and not len(x)) for x in paragraph_nodes(p)):
+            return "分节、编号、修订或未覆盖的兼容分支"
+        for r in p.findall(w("r")):
+            if any(x.tag not in inline for x in r):return "未知行内结构"
+            if any(x.tag not in simple for x in r):continue
+            if any(x.tag in special for x in r.findall(w("rPr")+"/*")):continue
+            for t in r.findall(w("t")):candidates[t]=i
+        return None
+
+    def close(expected,i):
+        if stack and stack[-1]==expected:
+            stack.pop()
+            return
+        if i is not None:locks[i]="交叉或失配的域或范围"
+        if expected in stack:stack.pop(len(stack)-1-stack[::-1].index(expected))
+
+    def visit(node,i=None):
         if node.tag==w("p"):
             i=bynode[node]
-            content="".join(t.text or "" for t in node.iter(w("t"))).strip()
-            if BIB_HEADING.fullmatch(content):
-                bibliography=True
-            style=node.find(w("pPr")+"/"+w("pStyle"))
-            name=style.get(w("val"),"") if style is not None else ""
-            name=name+" "+styles.get(name,"")
-            if node not in direct:locks[i]="表格、文本框或嵌套内容"
-            elif depth or ranges:locks[i]="域或跨段标记"
-            elif bibliography or re.search(r"(?i)bibliography|reference|endnote|caption|equation|题注|公式|参考文献",name):
-                locks[i]="题注或文献"
-            elif _caption(content):
-                locks[i]="可能的题注"
-            elif any(x.tag not in {w("pPr"),w("r"),w("proofErr")} for x in node):
-                locks[i]="复杂段落标记"
-            elif any(x.tag not in {w("rPr"),w("t"),w("lastRenderedPageBreak")} for r in node.findall(w("r")) for x in r):
-                locks[i]="域、图形、公式或非普通文本"
-            elif any(x.tag in hidden for x in node.iter()):
-                locks[i]="隐藏、上下标、编号、分节或修订"
+            reason=classify(node,i)
+            if reason:locks[i]=reason
         if node.tag==w("fldChar"):
-            t=node.get(w("fldCharType"))
-            depth+=int(t=="begin")-int(t=="end")
-        if tag in tags and node.tag==w(tag):ranges.add((tags[tag],node.get(w("id"))))
-        if tag in tags.values() and node.tag==w(tag):ranges.discard((tag,node.get(w("id"))))
-        for sub in node:visit(sub)
+            code=node.get(w("fldCharType"))
+            if code=="begin":stack.append(("field",None))
+            elif code=="end":close(("field",None),i)
+        elif node.tag in starts:
+            stack.append((starts[node.tag],node.get(w("id"))))
+        elif node.tag in ends:
+            close((node.tag,node.get(w("id"))),i)
+        elif node.tag==w("t") and stack:
+            candidates.pop(node,None)
+        for child in node:visit(child,i)
+        if node.tag==w("p") and stack:
+            locks.setdefault(i,"域或跨段标记")
+
     visit(root)
-    return locks
+    return locks,{n for n,i in candidates.items() if i not in locks}
 
 
 class Document:
@@ -144,6 +179,8 @@ class Document:
         self.ole_headers={}
         self.empty=set()
         self.trees={}
+        self.views={}
+        self.detached=[]
         self.no_write=[]
         with ZipFile(io.BytesIO(blob)) as z:
             items=z.infolist()
@@ -163,11 +200,17 @@ class Document:
                     self.ole_headers[name]=(part.startswith(bytes.fromhex("d0cf11e0a1b11ae1")) and len(part)>=512,
                                             "Equation Native".encode("utf-16-le") in part)
                 if name==MAIN:self.raw=part
-                if name.endswith((".xml",".rels")):self.trees[name]=parse(part)
+                if name.startswith("word/") and name.endswith(".xml"):
+                    physical,view,others,messages=word_projection(part)
+                    self.trees[name]=physical
+                    self.views[name]=view
+                    self.detached.extend((name,x) for x in others)
+                    self.notes.extend(name+" "+msg for msg in messages)
+                elif name.endswith((".xml",".rels")):self.trees[name]=parse(part)
                 if name.lower().startswith("_xmlsignatures/") or "vbaproject" in name.lower():
                     self.no_write.append("存在数字签名或宏部件")
             require({MAIN,"[Content_Types].xml","_rels/.rels"}<=self.trees.keys(),"缺主文档、关系或内容类型")
-        self.root=self.trees[MAIN]
+        self.root=self.views[MAIN]
         require(self.root.tag==w("document") and self.root.find(w("body")) is not None,
                 "仅支持常规 WordprocessingML DOCX 主文档")
         self._relations()
@@ -213,16 +256,22 @@ class Document:
         require([t for typ,t in by_part.get("",{}).values() if typ=="officeDocument"]==[MAIN],"找不到唯一主文档关系")
         self.rels=by_part
         for kind,mark in (("footnote","footnoteReference"),("endnote","endnoteReference"),("comment","commentReference")):
-            refs=[x.get(w("id")) for x in self.root.iter(w(mark))]
+            refs=[x.get(w("id")) for x in self.trees[MAIN].iter(w(mark))]
             if not refs:continue
             used={target for ty,target in by_part.get(MAIN,{}).values() if ty==kind+"s"}
             ids={x.get(w("id")) for target in used if target in self.trees for x in self.trees[target].iter(w(kind))}
             if any(key is None or key not in ids for key in refs):self.errors.append(mark+" 的引用目标缺失")
-        for form in ("bookmark","commentRange"):
-            a=[x.get(w("id")) for x in self.root.iter(w(form+"Start"))]
-            b=[x.get(w("id")) for x in self.root.iter(w(form+"End"))]
-            if None in a+b or len(set(a))!=len(a) or len(a)!=len(b) or set(a)!=set(b):
-                self.errors.append(form+" 范围不成对")
+        # No shared bookmark scope between a chosen branch and its mirrors.
+        for name,tree in [(MAIN,self.root),*self.detached]:
+            for form in ("bookmark","commentRange"):
+                starts=list(tree.iter(w(form+"Start")))
+                a=[x.get(w("id")) for x in starts]
+                b=[x.get(w("id")) for x in tree.iter(w(form+"End"))]
+                if None in a+b or len(set(a))!=len(a) or sorted(a)!=sorted(b):
+                    self.errors.append(name+" "+form+" 范围不成对")
+                if form=="bookmark":
+                    names=[x.get(w("name")).casefold() for x in starts if x.get(w("name"))]
+                    if len(names)!=len(set(names)):self.errors.append(name+" 书签名称重复")
         for name,root in self.trees.items():
             if not name.startswith("word/") or not name.endswith(".xml"):continue
             for el in root.iter("{http://schemas.openxmlformats.org/drawingml/2006/main}blip"):
@@ -261,31 +310,25 @@ class Document:
 
     def _inspect(self):
         self.ps=list(self.root.iter(w("p")))
-        self.texts=["".join(x.text or "" for x in p.iter(w("t"))) for p in self.ps]
+        self.texts=["".join(x.text or "" for x in paragraph_text_nodes(p)) for p in self.ps]
         styles={}
-        if "word/styles.xml" in self.trees:
-            for s in self.trees["word/styles.xml"].iter(w("style")):
+        if "word/styles.xml" in self.views:
+            for s in self.views["word/styles.xml"].iter(w("style")):
                 name=s.find(w("name"))
                 if name is not None:styles[s.get(w("styleId"))]=name.get(w("val"),"")
-        self.locks=protected(self.root,styles)
-        self.nodes=list(self.root.iter(w("t")))
+        self.locks,self.editable=protected(self.root,styles)
+        self.nodes=list(self.trees[MAIN].iter(w("t")))
         offsets=spans(self.raw)
         require(len(offsets)==len(self.nodes),"文本节点映射不完整")
         self.offsets=dict(zip(self.nodes,offsets))
-        self.editable={x for i,p in enumerate(self.ps,1) if i not in self.locks
-                       for r in p.findall(w("r")) for x in r.findall(w("t"))}
-        # Do not treat mathematical variables, character styles or emphasized runs as plain prose.
-        for run in self.root.iter(w("r")):
-            if any(x.tag in {w("i"),w("iCs"),w("rStyle"),w("vanish"),w("vertAlign")}
-                   for x in run.findall(w("rPr")+"/*")):
-                self.editable.difference_update(run.findall(w("t")))
         self.skeleton=digest(self.patch({x:b"" for x in self.editable}))
         count=lambda name:sum(1 for _ in self.root.iter(w(name)))
         n,errors=field_check(self.root)
         self.errors.extend(errors)
-        for name,root in self.trees.items():
-            if name!=MAIN and name.startswith("word/") and name.endswith(".xml"):
-                self.errors.extend(name+" "+s for s in field_check(root)[1])
+        for name,root in self.views.items():
+            if name!=MAIN:self.errors.extend(name+" "+s for s in field_check(root)[1])
+        for name,branch in self.detached:
+            self.errors.extend(name+" 未选分支 "+s for s in field_check(branch)[1])
         objects=list(self.root.iter("{"+O+"}OLEObject"))
         self.inventory=dict(parts=len(self.hashes),paragraphs=len(self.ps),tables=count("tbl"),
              drawings=count("drawing"),pictures_vml=count("pict"),ole=len(objects),

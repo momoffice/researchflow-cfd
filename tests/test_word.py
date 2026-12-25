@@ -179,14 +179,14 @@ class WordTests(Local):
 
     def test_unstyled_caption(self):
         for caption in ("Fig. 1 Flow field","Figure 2(b) Velocity distribution","Table 1 Initial conditions",
-                        "Fig. 9 oscillation frequency at different angles.","图 1 流场分布","表2 初始条件"):
+                        "Fig. 28 pressure variation at selected ports.","图 1 流场分布","表2 初始条件"):
             with self.subTest(caption=caption):
                 self.assertIn(1,Document(package(f"<w:p><w:r><w:t>{caption}</w:t></w:r></w:p>")).locks)
 
     def test_figure_subject(self):
-        for sentence in ("Figure 2 shows the flow.","Figure 4 further illustrates the field.",
-                         "Figure 5 qualitatively demonstrates the patterns.","Figure 7 quantifies the volume.",
-                         "Table 2 lists the parameters.","Fig. 1 compares results.","图 1 显示液面波动。"):
+        for sentence in ("Figure 2 shows the flow.","Figure 34 further illustrates tracer paths.",
+                         "Figure 35 qualitatively demonstrates mixing trends.","Figure 37 quantifies discharge rates.",
+                         "Table 2 lists the parameters.","Fig. 1 compares results.","图 1 显示压力变化。"):
             with self.subTest(sentence=sentence):
                 self.assertNotIn(1,Document(package(f"<w:p><w:r><w:t>{sentence}</w:t></w:r></w:p>")).locks)
 
@@ -292,6 +292,6 @@ class WordTests(Local):
 
     def test_cli_corrupted(self):
         p=self.put("bad.docx",b"broken")
-        r=subprocess.run([sys.executable,"-IB","-X","utf8",str(SK/"scripts/rfcheck.py"),
+        r=subprocess.run([sys.executable,"-IBS" if sys.flags.no_site else "-IB","-X","utf8",str(SK/"scripts/rfcheck.py"),
                           "word","--root",str(self.tmp),p.name],capture_output=True,encoding="utf8",timeout=10)
         self.assertEqual((r.returncode,json.loads(r.stdout)["status"],r.stderr),(2,"invalid",""))

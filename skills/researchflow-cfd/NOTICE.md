@@ -1,4 +1,4 @@
-# ResearchFlow CFD 1.0.0 来源与改写说明
+# ResearchFlow CFD 1.1.0 来源与改写说明
 
 流程设计参考 SCI-Skills 3.0.2（晚风老师，用户提供）及 [Nature Skills，Yuan1z0825 与贡献者](https://github.com/Yuan1z0825/nature-skills/tree/14e087af4d798b2b096c7bd1f4d6d31e3ac928f5)。二者根目录的 [Apache License 2.0](licenses/Apache-2.0.txt) 文本相同。随附 [SCI-Skills 原始 NOTICE](licenses/SCI-Skills-NOTICE.txt)。
 

@@ -52,6 +52,18 @@ def audit(body):
 
 
 class Labels(unittest.TestCase):
+    def test_chinese_non_equation_suffix(self):
+        for term in ("二阶迎风格式","方式","模式","样式"):
+            self.assertEqual(audit(p(term+" (2)"))["equations"]["references"],[])
+
+    def test_chinese_equation_suffix_with_and_without_label(self):
+        for term in ("公式","见式","由式","按式","不等式","关系式","表达式"):
+            with self.subTest(term=term):
+                self.assertEqual(audit(p(term+" (2)"))["equations"]["missing"],[2])
+                found=audit(p(term+" (2)")+row("(1)")+row("(2)"))["equations"]
+                self.assertEqual(found["references"],[2])
+                self.assertEqual(found["missing"],[])
+
     def test_equation_in_neighbor_cell(self):
         r=audit(row("(1)")+row("(2)")+p("See Eqs. [1] and [2], as shown by Reed [3, 4]."))
         self.assertEqual((r["issues"],r["warnings"]),([],[]))

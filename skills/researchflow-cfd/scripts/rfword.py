@@ -8,7 +8,7 @@ import unicodedata
 from pathlib import PureWindowsPath
 from xml.sax.saxutils import escape
 from check_record import fields
-from rfcommon import json_file, regular_file, report, require, sha, text
+from rfcommon import json_file, regular_file, report, require, sha, text, native_notes, paragraph_text_nodes
 from rfdocx import Document, MAIN, w
 from rfcitations import audit_citations
 from rfequations import audit_equations
@@ -21,8 +21,10 @@ def audits(doc):
 
 def inspect_word(doc):
     citations,equations=audits(doc)
+    notes=doc.notes+doc.no_write+citations["warnings"]+equations["warnings"]
+    counts=native_notes(doc.views,"input",notes)
     return report("word_inventory",doc.errors+citations["issues"]+equations["issues"],
-                  doc.notes+doc.no_write+citations["warnings"]+equations["warnings"],
+                  notes,native_notes=counts,
                   source_sha256=doc.sha,inventory=doc.inventory,integrity_errors=doc.errors,
                   write_restrictions=doc.no_write,citations=citations,equations=equations,
                   protected=doc.locks,layout="not_rendered",object_math="not_interpreted")
@@ -31,12 +33,13 @@ def inspect_word(doc):
 def compare_docs(a,b):
     errors=list(a.errors)+list(b.errors)
     notes=list(a.notes)+list(b.notes)+a.no_write+b.no_write
+    counts=native_notes(a.views,"before",notes)+native_notes(b.views,"after",notes)
     changed=[k for k in sorted(a.hashes.keys() | b.hashes.keys()) if a.hashes.get(k)!=b.hashes.get(k)]
     if set(changed)-{MAIN}:errors.append("正文之外的部件或包关系发生变化")
     if a.skeleton!=b.skeleton:errors.append("受保护内容、域、格式或 XML 结构变化")
     if len(a.ps)==len(b.ps) and len(a.nodes)==len(b.nodes):
         for i,(p,q) in enumerate(zip(a.ps,b.ps),1):
-            if a.texts[i-1]==b.texts[i-1] and [t.text for t in p.iter(w("t"))]!=[t.text for t in q.iter(w("t"))]:
+            if a.texts[i-1]==b.texts[i-1] and [t.text for t in paragraph_text_nodes(p)]!=[t.text for t in paragraph_text_nodes(q)]:
                 errors.append(f"第 {i} 段文字在格式节点间移动")
     if len(a.nodes)==len(b.nodes) and a.skeleton==b.skeleton:
         for u,v in zip(a.nodes,b.nodes):
@@ -59,9 +62,23 @@ def compare_docs(a,b):
     if changed:
         notes.append("需人工逐句复核并在同一渲染环境比版")
     return report("word_preservation",list(dict.fromkeys(errors)),list(dict.fromkeys(notes)),
-                  source_sha256=a.sha,copy_sha256=b.sha,before=a.inventory,after=b.inventory,
+                  source_sha256=a.sha,copy_sha256=b.sha,before=a.inventory,after=b.inventory,native_notes=counts,
                   changed_parts=changed,protected_xml_equal=a.skeleton==b.skeleton,
                   changed_paragraphs=edits,layout="not_rendered",scientific_equivalence="not_assessed")
+
+
+def insertion_edges(p,editable):
+    """Do not choose a side of a zero-width anchor or a protected run."""
+    items=[]
+    for child in p:
+        if child.tag==w("pPr"):continue
+        if child.tag==w("r"):
+            items.extend(x for x in child if x.tag!=w("rPr"))
+        else:
+            items.append(child)
+    left={v for k,v in enumerate(items) if k and items[k-1] not in editable}
+    right={v for k,v in enumerate(items[:-1]) if items[k+1] not in editable}
+    return left,right
 
 
 def find_span(doc,i,before,after):
@@ -79,7 +96,7 @@ def find_span(doc,i,before,after):
     repl=after[lead:len(after)-tail]
     start=0
     options=[]
-    for node in doc.ps[i-1].iter(w("t")):
+    for node in paragraph_text_nodes(doc.ps[i-1]):
         s=node.text or ""
         if s and node in doc.editable and start<=a<=b<=start+len(s):
             options.append((node,a-start,b-start,repl))
@@ -87,6 +104,12 @@ def find_span(doc,i,before,after):
     if len(options)>1 and a==b and at==a:
         options=[item for item in options if item[1]==0]
     require(len(options)==1,f"第 {i} 段改动跨格式或位于文本边界，仅列建议")
+    if a==b:
+        node,left,right,_=options[0]
+        before_locked,after_locked=insertion_edges(doc.ps[i-1],doc.editable)
+        require(not ((not left and node in before_locked) or
+                     (right==len(node.text) and node in after_locked)),
+                f"第 {i} 段插入点紧邻受保护标记，请人工定位")
     return at,options[0]
 
 
@@ -107,6 +130,10 @@ def validate_phrase(raw):
             "不可插入或替换不可见的控制与格式字符")
     require(len(raw)<=8192 and not re.search(r"[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff\ufffe\uffff]",raw),
             "修改不能使用控制符、隐藏方向标记或跨行文本")
+
+
+def _margins(value):
+    return value[:len(value)-len(value.lstrip())],value[len(value.rstrip()):]
 
 
 def compose(doc,plan):
@@ -134,7 +161,8 @@ def compose(doc,plan):
         new=node.text
         for left,right,value in sorted(steps,reverse=True):
             new=new[:left]+value+new[right:]
-        require(new.strip() and (new==new.strip() or node.get("{http://www.w3.org/XML/1998/namespace}space")=="preserve"),
+        require(new.strip() and (_margins(new)==_margins(node.text) or
+                                 node.get("{http://www.w3.org/XML/1998/namespace}space")=="preserve"),
                 "修改会改变 Word 对边界空格的处理")
         replacements[node]=escape(new).encode("utf8")
     result=doc.patch(replacements)
@@ -213,6 +241,9 @@ def execute(root,paths,args):
     require(sha(src)==doc.sha,"检查期间原件发生变化")
     with dest.open("xb") as f:
         f.write(proposed.blob)
-    require(sha(dest)==proposed.sha and sha(src)==doc.sha,"写后核验异常，请隔离副本")
+    check=Document.read(dest)
+    require(check.sha==proposed.sha and check.skeleton==doc.skeleton and
+            check.inventory==doc.inventory and check.hashes==proposed.hashes and
+            check.texts==proposed.texts and sha(src)==doc.sha,"写后核验异常，请隔离副本")
     result.update(written=True,output=args.output)
     return result

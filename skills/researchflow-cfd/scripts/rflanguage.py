@@ -5,10 +5,11 @@ formatting. These lexical tests cannot certify scientific equivalence.
 """
 from bisect import bisect_left
 from collections import Counter
+from itertools import zip_longest
 import re
 from unicodedata import category
 
-from rfnumbers import NUM, UNITS
+from rfnumbers import SOURCE_NUMBER, range_spelling, unit_at, unit_change
 
 # Deliberately compare surface values, not dimensionally converted quantities.
 # Preserve the precision of a number even when the underlying value is unchanged.
@@ -20,13 +21,25 @@ _MORE_UNITS = {
     "percent","per cent","percentage point","percentage points","°F","％","‰","°",
     "rad","rad/s","mm/s","kWh","mol","mol/s","mol/m³","Nm³/h","Nm³/min"
 }
-_UNITS = "|".join(map(re.escape, sorted((set(UNITS) | _MORE_UNITS) - {""}, key=lambda s:(-len(s),s))))
-_VALUE = re.compile(rf"(?P<v>{NUM})(?:\s*(?P<u>{_UNITS})(?![A-Za-z]))?")
+_UNITS = "|".join(map(re.escape, sorted(_MORE_UNITS, key=lambda s:(-len(s),s))))
+_VALUE = re.compile(rf"(?P<v>{SOURCE_NUMBER})(?:\s*(?P<u>{_UNITS})(?![A-Za-z]))?")
+
+
+def _values(s):
+    """Use the entire source span even when only a prefix has a conversion."""
+    pos=0
+    while (m:=_VALUE.search(s,pos)):
+        unit,end=unit_at(s,m.end("v"))
+        pos=max(m.end(),end)
+        if m.end()>end:unit=m["u"]
+        yield m,unit,pos
+
+
 _SYMBOL = re.compile(
     r"[\u0370-\u03ff\u2070-\u209f\u2200-\u22ff±×÷·°%％‰µ²³¹^=<>/*+~]|(?:[-–—](?=\s*\d))|"
     r"(?<![A-Za-z])(?:[A-Za-z]_[A-Za-z0-9]+|[b-zB-HJ-Z])(?![A-Za-z])|"
     r"\bA(?=\s*(?:\b(?:and|or|was|is|than|increased|decreased|exceeds|exceeded)\b|[<>=,.;:]|$))|"
-    r"\b(?:CFD|VOF|SST|TSL|TSGI|LDA|LES|RANS|DNS|RSM|PIV|RMS|PSD|GCI|FFT|CFL)\b"
+    r"\b[A-Z]{2,}\b"
 )
 _REF = re.compile(
     r"\b(?P<kind>fig(?:ure)?|table|eq(?:uation)?|section|appendix|scheme|ref(?:erence)?)s?"
@@ -35,10 +48,77 @@ _REF = re.compile(
 )
 _CITE = re.compile(r"[\[［][^\[\]［］\r\n]{0,200}\d[^\[\]［］\r\n]{0,200}[\]］]|"
                    r"(?:\b[A-Z][a-zA-Z'’-]+(?: et al\.)?,?\s*)?\(\s*(?:19|20)\d{2}[a-z]?\s*\)|"
-                   r"\([A-Z][^()\n]{0,96},\s*(?:19|20)\d{2}[a-z]?\)")
+                   r"\([A-Z][^()\n]{0,240},\s*(?:19|20)\d{2}[a-z]?\)")
 _CASE = re.compile(r"\b(?:cases?|probes?|samples?|runs?|stations?|points?|locations?|sensors?|grids?|meshes?)\s+"
                    r"([A-Z](?:\d+)?|[a-z]\d+|[IVX]+)\b",re.I)
 _PHASE = re.compile(r"\b(?:from|(?<!up )to|by|at)\s+(?=[+-]?(?:\d|\.\d))",re.I)
+
+# A change in voice is harmless only if the cause and effect keep their roles.
+# Match multi-word predicates before the corresponding active verbs.
+_FROM = (r"due to(?: the fact that)?|because(?: of)?|result(?:s|ed|ing)? from|"
+         r"(?:(?:was|were|is|are|be|being|been) )?(?:"
+         r"(?:caused|induced|driven|triggered|produced|generated|governed|dominated|"
+         r"suppressed|damped|enhanced) by|attributed to)")
+_TO = (r"caus(?:e[ds]?|ing)|lead(?:s|ing)? to|led to|result(?:ed|ing)? in|"
+       r"(?<!the )(?<!these )(?<!our )(?<!their )(?<!those )results in|"
+       r"(?<!the )(?<!a )result in|driv(?:e[sn]?|ing)|drove|induc(?:e[ds]?|ing)|"
+       r"trigger(?:s|ed|ing)?|generat(?:e[ds]?|ing)|produc(?:e[ds]?|ing)")
+_CAUSE=re.compile(rf"\b(?:(?P<reverse>{_FROM})|{_TO})\b",re.I)
+_LOCATION = re.compile(r"\bresults(?=\s+in\s+(?:fig(?:ure)?s?|tab(?:le)?s?|sec(?:tion)?s?|"
+                       r"eq(?:uation)?s?|appendix|case|run)\.?\s+[\[(]?(?:S?\d+|[A-Z]\b))",re.I)
+_CLAUSE=re.compile(r";|[。！？!?]|\.(?=\s+[A-Z]|$)|,\s+(?=(?:but|and|while|whereas|however)\b)")
+_HY=r"[-‐‑‒–]"
+_LINK=rf"(?:{_HY}| )"
+_QUANTITY_WORD=re.compile(
+    r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|"
+    r"zeroth|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|"
+    rf"\d+(?:st|nd|rd|th)?|single|double|triple|twin|multi|half|quarter){_LINK}?"
+    r"(phase|dimensional|dimension|d|order|stage|component|fluid|layer|step|species|material|"
+    r"mesh(?:es)?|grid|cell|point|region|sample|iteration|trial|case|probe|particle|"
+    r"channel|model|parameter|equation|sensor|replicate|run|time|cycle|factor)s?\b",re.I)
+_ESTIMATE=re.compile(rf"\b(?:over|under){_HY}?(?:estimat|predict)\w*\s+(?:the\s+)?"
+                     r"([^,;.!?]{1,96})",re.I)
+
+
+def _argument(s):
+    return re.sub(r"\b(?:the|a|an)\s+","",s.casefold().strip(" \t,.:"))
+
+
+def _causal_view(s):
+    """Compare canonical agent → effect order only inside single-predicate clauses."""
+    roles=[]; parts=[]
+    for clause in _CLAUSE.split(_LOCATION.sub("findings",_CITE.sub("",s))):
+        hits=list(_CAUSE.finditer(clause))
+        if len(hits)!=1:
+            if hits:roles.append(("ambiguous",clause.casefold(),""))
+            parts.append(clause)
+            continue
+        m=hits[0]
+        left,right=clause[:m.start()].strip(),clause[m.end():].strip()
+        reverse=bool(m["reverse"])
+        agent,effect=(right,left) if reverse else (left,right)
+        roles.append(("from" if reverse else "to",_argument(agent),_argument(effect)))
+        parts.append(" ".join((agent,m[0],effect)))
+    return "; ".join(parts),roles
+
+
+def _check_roles(before,after,issues,warnings):
+    if before==after:return
+    if len(before)!=len(after):
+        issues.append("因果谓词的数量或所在子句有变化")
+        return
+    for i,(a,b) in enumerate(zip(before,after),1):
+        if a==b:continue
+        if "ambiguous" in (a[0],b[0]) or not all(a[1:]+b[1:]):
+            warnings.append(f"第 {i} 处因果关系有多个谓词或缺少论元，需人工核实")
+        elif a[1:]==b[1:]:
+            if a[1]==a[2]:warnings.append(f"第 {i} 处施因与结果无法区分")
+        elif a[1:]==b[:0:-1]:
+            issues.append(f"第 {i} 处因果方向反转，施因与结果互换")
+        elif a[0]!=b[0]:
+            issues.append(f"第 {i} 处因果方向变化，无法确认施因与结果对应")
+        else:
+            warnings.append(f"第 {i} 处因果论元有变化，请核实施因与结果")
 
 # A signature is an ordered list. Merely counting words misses a reversal in a
 # two-condition comparison. Forms within a group are treated as lexical variants.
@@ -64,18 +144,43 @@ _GROUPS = {
         "negative": r"negative(?:ly)?",
     },
     "state": {
-        "stable":r"stabl(?:e|y)|stability", "unstable":r"unstabl(?:e|y)|instability",
+        "stable":r"stabl(?:e|y)|stability", "unstable":rf"un{_LINK}?stabl(?:e|y)|instability",
         "convergent":r"converg(?:e[ds]?|ing|ent|ence)",
         "divergent":r"diverg(?:e[ds]?|ing|ent|ence)",
-        "unconverged":r"(?:un|non[- ]?)converg(?:e[ds]?|ing|ent|ence)",
+        "unconverged":rf"(?:un|non){_LINK}?converg(?:e[ds]?|ing|ent|ence)",
         "independent":r"independen(?:t(?:ly)?|ce)", "dependent":r"dependen(?:t(?:ly)?|ce)",
         "agree":r"agree(?:s|d|ing|ments?)?", "disagree":r"disagree(?:s|d|ing|ments?)?",
-        "uniform":r"uniform(?:ly|ity)?", "nonuniform":r"non[- ]?uniform(?:ly|ity)?",
+        "nonuniform":rf"non{_LINK}?uniform(?:ly|ity)?", "uniform":r"uniform(?:ly|ity)?",
     },
-    "negation": {"not":r"not|never|no|none|neither|nor|without|cannot|absence|lack(?:s|ed|ing)?|\w+n['’]t"},
+    "negation": {"not":r"not|never|no|none|neither|nor|without|cannot|absence|lack(?:s|ed|ing)?|\w+n['’]t",
+                 "limited":r"hardly|rarely|seldom|barely|scarcely",
+                 "failure":r"fail(?:s|ed|ing|ure)?"},
+    "estimate": {"over":rf"over{_HY}?(?:estimat|predict)\w*", "under":rf"under{_HY}?(?:estimat|predict)\w*"},
+    "method": {
+        "quasisteady":rf"quasi{_LINK}?steady", "steady":r"steady|stationary",
+        "transient":rf"(?:un|non){_LINK}?steady|transient|time{_LINK}dependent|non{_LINK}?stationary",
+        "compressible":r"compressible","incompressible":rf"(?:in|non){_LINK}?compressible",
+        "viscous":r"viscous","inviscid":r"inviscid",
+        "nonisothermal":rf"non{_LINK}?isothermal","isothermal":r"isothermal",
+        "adiabatic":r"adiabatic","diabatic":r"diabatic",
+        "laminar":r"laminar","turbulent":r"turbulent","transitional":r"transitional",
+        "semiimplicit":rf"semi{_LINK}?implicit","implicit":r"implicit","explicit":r"explicit","upwind":r"upwind","central":r"central",
+        "isotropic":r"isotropic","anisotropic":r"anisotropic",
+        "homogeneous":r"homogeneous","heterogeneous":r"heterogeneous",
+        "local":r"local(?:ly)?","global":r"global(?:ly)?",
+        "nonnewtonian":rf"non{_LINK}?newtonian","newtonian":r"newtonian",
+        "subsonic":r"subsonic","supersonic":r"supersonic","sonic":r"sonic",
+        "monotonic":r"monotonic|monotone","oscillatory":r"oscillatory",
+        "axisymmetric":r"axisymmetric","asymmetric":r"asymmetric",
+    },
     "qualification": {
         "possibility": r"may|might|possibly|possible|perhaps|potentially|could",
-        "capacity": r"can(?! be seen in fig(?:ure)?\.? \d)",
+        "capacity": r"can(?!\s+be\s+seen\s+in\s+(?:fig(?:ure)?s?|tab(?:le)?s?)\.?\s+S?\d)",
+        "accurate":r"accurate(?:ly)?", "inaccurate":r"inaccurate(?:ly)?",
+        "tentative":r"preliminary|tentative(?:ly)?|plausible",
+        "conclusive":r"conclusive(?:ly)?|definitive(?:ly)?|established|verified|validated",
+        "slight":r"slight(?:ly)?|mild(?:ly)?|modest(?:ly)?|minor",
+        "strong":r"drastic(?:ally)?|severe(?:ly)?|pronounced|dramatic(?:ally)?|major|dominant",
         "certain": r"must|always|certainly|definitely|unequivocally|prove[sd]?|proven|inevitably",
         "likely": r"likely|probably|presumably|apparently|seems?|appears?",
         "approximation": r"approximately|roughly|about|nearly|around(?=\s*\d)",
@@ -86,8 +191,7 @@ _GROUPS = {
         "only": r"only|solely|exclusively",
     },
     "mechanism": {
-        "cause": r"caus(?:e[ds]?|ing|al|ality)|lead(?:s|ing)? to|led to|result(?:ed|ing)? in|(?<!the )(?<!these )(?<!our )(?<!their )(?<!those )results in|(?<!the )(?<!a )result in|"
-                 r"attribut(?:e[ds]?|ing) to|due to|because(?: of)?|driv(?:e[sn]?|ing)|drove|induc(?:e[ds]?|ing)",
+        "cause": _FROM+"|"+_TO+r"|causal(?:ity)?|attribut(?:e[ds]?|ing) to",
         "association": r"associat(?:e[ds]?|ion) (?:with|between)|correlat(?:e[ds]?|ion)|correlated with|linked to|"
                        r"related to|coincid(?:e[ds]?|ing) with|consistent with",
         "tentative": r"suggest(?:s|ed|ing)?|imply|implies|implied",
@@ -95,7 +199,8 @@ _GROUPS = {
     },
     "source": {
         "experiment": r"experiment(?:s|al|ally)?|measur(?:e[ds]?|ing|ements?)|empirical(?:ly)?",
-        "simulation": r"simulat(?:e[ds]?|ing|ions?)|numerical(?:ly)?|computational(?:ly)?|predic(?:t(?:ed|s)?|tions?)",
+        "simulation": r"simulat(?:e[ds]?|ing|ions?)|numerical(?:ly)?|computational(?:ly)?|"
+                      rf"(?<!over{_HY})(?<!under{_HY})predic(?:t(?:ed|s)?|tions?)",
         "theory": r"analytic(?:al|ally)?|theoretical(?:ly)?",
     },
     "physical": {
@@ -124,45 +229,120 @@ _PATTERNS = {
     for group,entries in _GROUPS.items()
 }
 _LABELS = {"state":"稳定性、收敛性、独立性或一致性", "direction":"趋势、方向或比较关系", "qualification":"不确定性、限定范围或近似程度",
+           "estimate":"估计偏差方向","method":"物理假定或离散方法",
            "negation":"否定关系", "mechanism":"因果、相关或证据强度", "source":"实验、模拟或理论来源",
            "physical":"物理量、统计定义或空间位置", "scope":"显著性、对应次序或时序范围"}
 
 
-# Locate a citation within a sentence, not just a paragraph. Keep this a
-# conservative lexical test, not an assertion that the cited article supports it.
-_END = re.compile(r"""[。！？]|[.!?]+(?=['")”’\]]*(?:\s|$))""")
+# A citation is anchored to a local claim. This does not assess source support.
+_END = re.compile(r"""[。！？;；]|[.!?]+(?=['")”’\]]*(?:\s|$))|"""
+                  r"[,，]\s*(?:while|whereas|but|however|although|though|yet)\b|"
+                  r"\s+(?:whereas|but|while)\b",re.I)
 _SHORT = re.compile(
     r"\b(?:figs?|eqs?|refs?|secs?|e\.g|i\.e|cf|vs|et al|dr|prof|mr|mrs|ms|vol|pp?|no|approx|incl)\.$",
     re.I,
 )
+_INTRO=re.compile(r"\b(?:by|and|or|with|of|from|as|vs|cf|see)\s+$",re.I)
+
+
+def _initial(s,pos):
+    """Require name context. A noun followed by a letter is often a label."""
+    if not re.search(r"\b[A-Z]$",s[max(0,pos-2):pos]):return False
+    if not re.match(r"\s+[A-Z](?:[a-z]+|\.)",s[pos+1:pos+32]):return False
+    lead=s[max(0,pos-64):pos-1]
+    if re.search(r"\b[A-Z],?\s+(?:and|or)\s+$",lead):return False
+    return (not lead.strip() or re.search(r"(?:[(（;；!?。]|\.)\s*$",lead)
+            or _INTRO.search(lead))
+
+
+def _mask(s,refs):
+    """Mask citation contents and separators inside paired brackets, in place."""
+    chars=list(s)
+    for m in refs:chars[m.start():m.end()]=" "*(m.end()-m.start())
+    plain="".join(chars)
+    stack=[]
+    pairs={")":"(","）":"（","]":"[","］":"［","}":"{"}
+    opens=set(pairs.values())
+    for i,c in enumerate(plain):
+        if c in opens:stack.append((i,c))
+        elif stack and pairs.get(c)==stack[-1][1]:
+            j,_=stack.pop()
+            if not stack:chars[j:i+1]=" "*(i+1-j)
+    return plain,"".join(chars)
+
+
+_FILLER=set("a an the this these those that is are were was be been by we it our dr prof et al and colleagues".split())
+_ALIAS={"fig":"figure","figs":"figures","eq":"equation","eqs":"equations",
+        "shows":"show","indicates":"indicate","results":"result","findings":"finding"}
+
+
+def _words(text):
+    text=re.sub(r"\b(?:e\.g\.|i\.e\.|for example|that is\b)"," ",text,flags=re.I)
+    return Counter(_ALIAS.get(x,x) for x in re.findall(r"\w+",text.casefold()) if x not in _FILLER)
 
 
 def _citations(s):
     refs=list(_CITE.finditer(s))
     if not refs:return []
+    plain,masked=_mask(s,refs)
     stops=[]
-    for mark in _END.finditer(s):
+    for mark in _END.finditer(masked):
         if mark[0]==".":
-            context=s[max(0,mark.start()-24):mark.end()]
+            context=masked[max(0,mark.start()-24):mark.end()]
             if _SHORT.search(context) and not re.search(
                     r"\d\s*(?:ms|sec|vol)\.$",context,re.I):
                 continue
-            # A. Smith / J. A. Li. A terminal "case A." is not a name.
-            if (re.search(r"\b[A-Z]\.$",context)
-                    and not re.search(r"\b(?:case|probe|run|point|sample) [A-Z]\.$",context,re.I)
-                    and re.match(r"\s+[A-Z](?:[a-z]+|\.)",s[mark.end():mark.end()+24])):
-                continue
-        stops.append(mark.start())
-    return [(m[0],bisect_left(stops,m.start())) for m in refs]
+            if _initial(masked,mark.start()):continue
+        stops.append(mark.span())
+    anchors=[]
+    for m in refs:
+        i=bisect_left(stops,(m.start(),))
+        start=stops[i-1][1] if i else 0
+        end=stops[i][0] if i<len(stops) else len(s)
+        claim=" ".join(plain[start:end].split())
+        anchors.append((m[0],m.start(),i,claim,_words(claim),_words(plain[start:m.start()])))
+    return anchors
+
+
+def _check_citations(before,after,issues,warnings):
+    left,right=_citations(before),_citations(after)
+    if [a[0] for a in left]!=[b[0] for b in right]:
+        issues.append("引文、方括号内编号或次序有变化")
+        return
+    if not left:return
+    # A changed punctuation count or word set alone is inconclusive. Look for
+    # the same two assertions in both versions before declaring a reassignment.
+    atext,btext=(" ".join(_CITE.sub(" ",s).casefold().split()) for s in (before,after))
+    for a,b in zip(left,right):
+        cite,x,i,claim,words,preceding=a
+        _,y,j,other,keys,prior=b
+        if i==j and words==keys and preceding==prior:continue
+        trace=f"引文 {cite}（字符 {x+1} → {y+1}）论断「{claim}」→「{other}」"
+        if (words and keys and words!=keys and claim.casefold() in btext and
+                other.casefold() in atext and (i!=j or claim.casefold() not in other.casefold()
+                                               and other.casefold() not in claim.casefold())):
+            issues.append(trace+"，跨论断移引")
+        else:
+            warnings.append(trace+"，无法唯一确认引文归属，请核对原论断")
+
+
+def _term_change(pattern,before,after):
+    """Locate the first changed scientific term in the unmodified source."""
+    def label(m):
+        return f"字符 {m.start()+1}「{m[0]}」" if m else "缺失"
+    for a,b in zip_longest(pattern.finditer(before),pattern.finditer(after)):
+        if not a or not b or a[0].casefold()!=b[0].casefold():
+            return f"（{label(a)} → {label(b)}）"
+    return ""
 
 
 def _anchors(s):
     # Punctuation-only English editing should preserve the scientific symbols.
     return {
-        "数值、精度、单位或顺序":[(m["v"],m["u"]) for m in _VALUE.finditer(s)],
+        "数值、精度、单位或顺序":[(m["v"],unit) for m,unit,_ in _values(s)],
+        "数词对应的物理量、维度、相数或阶次":_QUANTITY_WORD.findall(s.casefold()),
         "数学符号、变量、比较符或专业缩写":_SYMBOL.findall(re.sub(r"\b(?:e\.g|i\.e)\."," ",s,flags=re.I)),
         "图表、章节或公式标识":[(m["kind"].lower()[:2],m["id"].strip()) for m in _REF.finditer(s)],
-        "引文、方括号内编号或所在句":_citations(s),
         "隐藏格式、控制符或换行标记":[(c,s[max(i-1,0):i],s[i+1:i+2]) for i,c in enumerate(s)
                               if category(c) in {"Cc","Cf","Cs","Zl","Zp"}],
         "工况、测点或算例编号":_CASE.findall(s),
@@ -172,7 +352,7 @@ def _anchors(s):
 
 def _semantics(s):
     groups={}
-    events=[(m.start(),"number",m["v"]) for m in _VALUE.finditer(s)]
+    events=[(m.start(),"number",m["v"]) for m,_,_ in _values(s)]
     for group,pattern in _PATTERNS.items():
         hits=[(m.start(),group,m.lastgroup) for m in pattern.finditer(s)]
         events.extend(hits)
@@ -193,18 +373,34 @@ def compare_text(before,after):
     if before==after:return {"issues":[],"warnings":[]}
     if not before.strip() or not after.strip():
         issues.append("整段新增或删除需转为内容审阅")
+    before,after=range_spelling(before),range_spelling(after)
     left,right=(_anchors(s) for s in (before,after))
     for name in left:
         if left[name]!=right[name]:
-            issues.append(name+"有变化")
-    (old,a),(new,b)=(_semantics(s) for s in (before,after))
+            location=_term_change(_QUANTITY_WORD,before,after) if name.startswith("数词") else ""
+            issues.append(name+"有变化"+location)
+    if left["数值、精度、单位或顺序"]!=right["数值、精度、单位或顺序"]:
+        for (_,u,x),(_,v,y) in zip(_values(before),_values(after)):
+            if u==v:continue
+            detail=f"单位原文（字符 {x-len(u)+1} → {y-len(v)+1}）「{u}」→「{v}」"
+            change=unit_change(u,v)
+            if change:
+                detail+=f"；因子 {change['factor_before']} → {change['factor_after']}，单位倍率 {change['ratio']}"
+            issues.append(detail)
+    _check_citations(before,after,issues,warnings)
+    (view1,roles1),(view2,roles2)=(_causal_view(s) for s in (before,after))
+    _check_roles(roles1,roles2,issues,warnings)
+    (old,a),(new,b)=(_semantics(s) for s in (view1,view2))
+    if old["estimate"] and new["estimate"]:
+        targets=lambda s:[_argument(m[1]) for m in _ESTIMATE.finditer(s)]
+        if targets(before)!=targets(after):issues.append("高估或低估所指的物理量有变化")
     for key in old:
         if old[key]==new[key]:continue
         x,y=Counter(old[key]),Counter(new[key])
         # Losing a qualifier through stylistic compression is a material change.
         # A change in mention count alone can reflect a removed repetition.
-        if key in ("negation","qualification","direction","scope","state") or (x-y and y-x):
-            issues.append(_LABELS[key]+"有变化")
+        if key in ("negation","qualification","direction","scope","state","method","estimate") or (x-y and y-x):
+            issues.append(_LABELS[key]+"有变化"+_term_change(_PATTERNS[key],before,after))
         elif key=="mechanism" and ("cause" in x)!=("cause" in y):
             issues.append("因果强度有变化")
         else:
@@ -225,22 +421,18 @@ def compare_text(before,after):
 # A small curated set of review candidates. Avoid document-specific data, paths,
 # names, title rewrites, automatic evidence upgrades or mass find-and-replace.
 _RULES = [
-    (r"\b(Top-submerged gas injection \(TSGI\)) system,(?=[^.]{0,160}, rely on\b)",r"\1 systems,",
-     "此处泛指一类系统，改用复数与后面的 rely 一致。"),
-    (r"\bNumerical investigation on\b","Numerical investigation of",
-     "研究题名中用 investigation of 直接引出研究对象。"),
-    (r"\bin top-submerged lance furnace(?=[.,]|$)","in a top-submerged lance furnace",
-     "单数可数名词 furnace 前补不定冠词，特指某座炉时另核。"),
-    (r"\blaser doppler anemometry\b","laser Doppler anemometry",
-     "Doppler 是人名，用大写首字母。"),
-    (r"\bBy leveraging ([^.?!]{1,110} simulations)\. This work endeavors to\b",r"Using \1, this study aims to",
-     "将独立成句的方式状语接回主句，同时压缩研究目的表述。"),
-    (r"\bρ indicate the density\b","ρ indicates the density",
-     "单个物理量 ρ 作主语，用第三人称单数。"),
-    (r"^(Fig\. \d+ )oscillation frequency\b",r"\1Oscillation frequency",
-     "与相邻英文图题的句首大写格式保持一致。"),
-    (r"\bthe mean rate-of strain tensor\b","the mean rate-of-strain tensor",
-     "补齐复合定语 rate-of-strain 的连字符。"),
+    (r"\b(These|Several|Both|Many) (model|sensor|system|sample|test|parameter)(?= (?:are|were|have)\b)",r"\1 \2s",
+     "复数限定词与复数谓语之间应使用复数名词。"),
+    (r"\bdoppler(?= (?:effect|shift|velocity|anemometry)\b)","Doppler",
+     "人名作为术语的组成部分时首字母大写。"),
+    (r"\bUsing ([^.?!]{1,110})\. We\b",r"Using \1, we",
+     "将句首方式状语与后面的主句连接。"),
+    (r"\b([a-zα-ω]) indicate(?= the [a-z])",r"\1 indicates",
+     "单个符号作主语，使用第三人称单数。"),
+    (r"^(Fig\. \d+ )([a-z]{3,})(?= (?:profile|distribution|field|contours?)\b)",
+     lambda m:m[1]+m[2].capitalize(),"图题起始单词使用大写首字母。"),
+    (r"\btime dependent(?= (?:model|profile|field|parameter)s?\b)","time-dependent",
+     "用连字符连接名词前的复合形容词。"),
     (r"\b(The results|These results|The simulations|The findings) shows that\b",r"\1 show that",
      "复数主语使用 show。"),
     (r"\b(The results|These results|The findings|The simulations) indicates that\b",r"\1 indicate that",
@@ -273,13 +465,13 @@ def suggest(text):
     for pattern,replacement,reason in _RULES:
         for m in re.finditer(pattern,text):
             source=m[0]
-            if source.startswith(("Figure ","Table ","ρ ")):
+            if source.startswith(("Figure ","Table ")) or re.match(r"[a-zα-ω] indicate",source):
                 prefix=text[:m.start()]
                 joined=re.search(r"(?:\b(?:and|or|both|either|neither|nor)|[,/&])\s*$",prefix,re.I)
-                clause=source.startswith("ρ ") and re.search(r"\b(?:signifies|denotes|represents|indicates)\s+[^,;.!?]{1,50},\s+and\s*$",prefix)
+                clause=re.match(r"[a-zα-ω] indicate",source) and re.search(r"\b(?:signifies|denotes|represents|indicates)\s+[^,;.!?]{1,50},\s+and\s*$",prefix)
                 if joined and not clause:continue
             if text.count(source)!=1 or any(m.start()<b and m.end()>a for a,b in taken):continue
-            target=m.expand(replacement)
+            target=replacement(m) if callable(replacement) else m.expand(replacement)
             if target==source:continue
             check=compare_text(text,text[:m.start()]+target+text[m.end():])
             if check["issues"] or check["warnings"]:continue

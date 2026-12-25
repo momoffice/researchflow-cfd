@@ -49,7 +49,7 @@ class Protection(unittest.TestCase):
             ("Eqs. (4) and (6) give the flux [1].","Equations (4) and (6) give the flux [1]."),
             ("The result, e.g., 0.5, is expected [9].","The result, for example, 0.5, is expected [9]."),
             ("The inlet (i.e. the opening) is shown [2].","The inlet (that is, the opening) is shown [2]."),
-            ("Morsi et al. [1] reported this.","Morsi and colleagues [1] reported this."),
+            ("Finch et al. [1] reported this.","Finch and colleagues [1] reported this."),
             ("Dr. Smith reported a value of 1.23 [3].","Smith reported a value of 1.23 [3]."),
             ("This was found by J. Smith [4].","J. Smith found this [4]."),
             ("Smith et al. reported this [1].","Smith and colleagues reported this [1]."),
@@ -113,13 +113,13 @@ for name,a,b in [
     ("independence","The result was grid-independent.","The result was grid-dependent."),
     ("agreement","The model agrees with data.","The model disagrees with data."),
     ("uniform","The trend is uniform.","The trend is nonuniform."),
-    ("precision","0.7520 m","0.752 m"),
-    ("digits","1.19%","1.91%"),
-    ("percent","1.19%","1.19"),
+    ("precision","0.8520 m","0.852 m"),
+    ("digits","3.48%","3.84%"),
+    ("percent","3.48%","3.48"),
     ("percent_points","3 percent","3 percentage points"),
     ("per_mille","3‰","3%"),
-    ("unit","0.752 mm","0.752 m"),
-    ("conversion","752 mm","0.752 m"),
+    ("unit","0.852 mm","0.852 m"),
+    ("conversion","852 mm","0.852 m"),
     ("viscosity_unit","0.5 Pa·s","0.5 mPa·s"),
     ("speed_unit","5 m/s","5 m"),
     ("dimension","3 m²","3 m³"),
@@ -139,7 +139,7 @@ for name,a,b in [
     ("panel","Figure 3(a)","Figure 3(b)"),
     ("comparison","A was greater than B.","B was greater than A."),
     ("cases","Case A: 5 m. Case B: 6 m.","Case B: 5 m. Case A: 6 m."),
-    ("swapped","1.2 m: 2.71; 1.6 m: 7.18","1.2 m: 7.18; 1.6 m: 2.71"),
+    ("swapped","1.2 m: 3.15; 2.4 m: 7.21","1.2 m: 7.21; 2.4 m: 3.15"),
     ("relation","The depth rose by 2 m.","The depth rose to 2 m."),
     ("negation","The results did not agree.","The results did agree."),
     ("negative_contraction","The results didn't agree.","The results did agree."),
@@ -175,12 +175,12 @@ class Candidates(unittest.TestCase):
         self.assertEqual(suggest(""),[])
 
     def test_correct(self):
-        self.assertEqual(suggest("The results show that the melt oscillates."),[])
+        self.assertEqual(suggest("The results show that the fan vibrates."),[])
 
     def test_compound_subject(self):
         self.assertEqual(suggest("Figure 2 and Figure 3 show that the level changes."),[])
-        self.assertEqual(suggest("Both u and ρ indicate the density."),[])
-        self.assertEqual(suggest("We present Fig. 3 oscillation frequency data."),[])
+        self.assertEqual(suggest("Both p and q indicate the cost."),[])
+        self.assertEqual(suggest("We present Fig. 3 strain field data."),[])
 
     def test_plain_language(self):
         for x,y in [
@@ -194,19 +194,19 @@ class Candidates(unittest.TestCase):
         self.assertEqual(suggest("It should be noted that the surface oscillates."),[])
 
     def test_separate_clause(self):
-        s="Here u denotes the velocity, and ρ indicate the density."
-        self.assertEqual(suggest(s)[0]["after"],"ρ indicates the density")
+        s="Here x denotes the mass, and y indicate the force."
+        self.assertEqual(suggest(s)[0]["after"],"y indicates")
 
     def test_fragment(self):
-        paragraph="By leveraging two-phase simulations. This work endeavors to quantify the oscillation."
-        self.assertEqual(suggest(paragraph)[0]["after"],"Using two-phase simulations, this study aims to")
+        paragraph="Using a micrometer. We collected the readings."
+        self.assertEqual(suggest(paragraph)[0]["after"],"Using a micrometer, we")
 
     def test_subject(self):
-        p="Top-submerged gas injection (TSGI) system, used in furnaces, rely on momentum transfer."
-        self.assertIn("systems,",suggest(p)[0]["after"])
+        p="Several sensor were tested in the laboratory."
+        self.assertEqual("Several sensors",suggest(p)[0]["after"])
 
     def test_non_overlapping(self):
-        p="The results shows that laser doppler anemometry was used in order to study the jet."
+        p="The results shows that the doppler shift was used in order to estimate the speed."
         changes=suggest(p)
         self.assertEqual(len(changes),3)
         new=p
@@ -222,13 +222,13 @@ class Candidates(unittest.TestCase):
     def test_context(self):
         for old,new in [
                 ("Figure 6 show that the cavity contracts.","Figure 6 shows that"),
-                ("Fig. 3 oscillation frequency at the outlet.","Fig. 3 Oscillation frequency"),
+                ("Fig. 3 strain field near the base.","Fig. 3 Strain"),
                 ("The purpose of this study is to evaluate the flow.","This study aims to"),
                 ("These results indicates that the cavity exists.","These results indicate that"),
-                ("The value of ρ indicate the density.","ρ indicates the density"),
+                ("The value of k indicate the slope.","k indicates"),
                 ("The rise occurred due to the fact that the jet moved.","because"),
                 ("In order to study immersion, we used CFD.","To"),
-                ("We computed the mean rate-of strain tensor.","the mean rate-of-strain tensor")]:
+                ("We tested a time dependent model.","time-dependent")]:
             with self.subTest(old=old):
                 self.assertEqual(suggest(old)[0]["after"],new)
 
