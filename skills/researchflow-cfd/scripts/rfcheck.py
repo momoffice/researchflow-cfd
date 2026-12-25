@@ -1,4 +1,4 @@
-"""ResearchFlow CFD local checks. Run with python -IB -X utf8 rfcheck.py --help."""
+"""ResearchFlow CFD local checks and plan-based DOCX copy editing. Run with python -IB -X utf8 rfcheck.py --help."""
 import argparse
 import csv
 import json
@@ -23,6 +23,9 @@ def run(args):
     root=args.root.resolve(strict=True)
     require(root.is_dir(),"需指定项目目录")
     paths=[regular_file(root,item) for item in args.file]
+    if args.action in ("word","polish"):
+        from rfword import execute
+        return execute(root,paths,args)
     if args.action=="refs":return audit(paths)
     if args.action=="diff":return compare(*paths)
     if args.action=="journal":return journal(paths[0])
@@ -47,6 +50,17 @@ def main():
         sub.add_argument("--root",required=True,type=Path)
         sub.add_argument("file",nargs=n,help="相对于项目根目录的文件名")
         if name=="figure":sub.add_argument("--purpose",required=True,choices=["exercise","research"])
+    for mode,description in (("word","核对 DOCX 结构、公式、引文，或对照两份文稿"),
+                             ("polish","提出英语修改建议、试核定位计划或另存受保护副本")):
+        sub=commands.add_parser(mode,help=description,description=description)
+        sub.add_argument("--root",type=Path,required=True)
+        sub.add_argument("file",nargs="+" if mode=="word" else 1)
+        if mode=="word":
+            sub.add_argument("--renders",nargs=2,metavar=("BEFORE_PDF","AFTER_PDF"),
+                             help="同一环境从两份 DOCX 分别导出的 PDF")
+        if mode=="polish":
+            sub.add_argument("--plan",help="修改计划 JSON，相对项目路径")
+            sub.add_argument("--output",help="全新 DOCX 相对路径。不提供时绝不写文件")
     register(commands)
     args=cli.parse_args()
     export=getattr(args,"format",None) in ("csv","welch-csv")

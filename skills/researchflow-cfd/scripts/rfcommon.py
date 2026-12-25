@@ -95,7 +95,8 @@ def check_links(package):
               "scripts/rfgates.py","scripts/rffigure.py","scripts/rfdoctor.py",
               "scripts/rfanalysis.py","scripts/rfsampling.py","scripts/rfstudy.py",
               "scripts/rfgci.py","scripts/rfspectrum.py","references/checks/cfd.md",
-              "references/checks/cli.md"]
+              "references/checks/cli.md","scripts/rfdocx.py","scripts/rfword.py","scripts/rflanguage.py",
+              "scripts/rfcitations.py","scripts/rfequations.py","scripts/rfpages.py","references/checks/word.md"]
     for path in expected:
         require(regular_file(package,path).stat().st_size>0, "缺少资源 "+path)
     start=load_text(package/"SKILL.md")
