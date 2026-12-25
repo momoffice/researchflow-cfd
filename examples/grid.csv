@@ -1,0 +1,4 @@
+purpose,run,case,mesh,cells,solver_dt_s,save_dt_s,start_s,end_s,probe,metric,unit,method,value
+exercise,R1,A,M1,125000,0.001,0.01,1,5,P1,pressure_drop,Pa,fixed,108
+exercise,R2,A,M2,1000000,0.001,0.01,1,5,P1,pressure_drop,Pa,fixed,102
+exercise,R3,A,M3,8000000,0.001,0.01,1,5,P1,pressure_drop,Pa,fixed,100.5
