@@ -92,7 +92,10 @@ def check_links(package):
     expected=["SKILL.md","agents/openai.yaml","NOTICE.md","licenses/Apache-2.0.txt",
               "licenses/SCI-Skills-NOTICE.txt","scripts/check_record.py","scripts/rfcheck.py",
               "scripts/rfrefs.py","scripts/rfnumbers.py","scripts/rfcommon.py",
-              "scripts/rfgates.py","scripts/rffigure.py","scripts/rfdoctor.py"]
+              "scripts/rfgates.py","scripts/rffigure.py","scripts/rfdoctor.py",
+              "scripts/rfanalysis.py","scripts/rfsampling.py","scripts/rfstudy.py",
+              "scripts/rfgci.py","scripts/rfspectrum.py","references/checks/cfd.md",
+              "references/checks/cli.md"]
     for path in expected:
         require(regular_file(package,path).stat().st_size>0, "缺少资源 "+path)
     start=load_text(package/"SKILL.md")

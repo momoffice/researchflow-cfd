@@ -19,6 +19,8 @@ $root = 'D:\示例项目'
 
 检查结果为 JSON。退出码 0 对应 ok，仅说明 scope 内未发现冲突。1 对应 review 或 blocked，要逐条解释 warnings 和 issues。2 表示输入或命令格式需处理。所有命令均不判定科学结论。文件引用对象统一写成 `{"path":"资料/文件名","sha256":"用实际文件的64位摘要替换"}`，可用 PowerShell 的 Get-FileHash 获取。
 
+网格、时间步和时序分析的独立参数、时序文件上限与输出格式见[CFD 计算说明](cfd.md)。
+
 ## 文献与期刊
 
 - refs 支持 RIS、常用 BibTeX、CSV、TSV、JSON 记录数组。表格推荐 title、doi、authors、year。按题名和 DOI 找候选，在 records 中按文件序号及起始行或记录号回查。保留冲突和残缺记录。复杂宏、转义和跨版本题录需查原出处。不得据此自动删除条目或认定文章已经发表。

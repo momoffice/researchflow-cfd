@@ -33,4 +33,6 @@ description: "按需协助流体仿真与工程论文的资料核对、数值验
 | 评阅完整稿或指定部分 | [12 预审](references/12-review.md) |
 | 选刊、准备投稿材料或逐条返修 | [13 选刊与返修](references/13-submission.md) |
 
+执行网格对照、GCI、时间步敏感性、RMS、FFT 或 PSD 时，按[CFD 计算与输入要求](references/checks/cfd.md)选择 grid、timestep 或 fft 命令。先检查可比性和原始时标，再计算。区分已核数据、练习和待核结论。不能据单个阈值自动认定网格无关。
+
 需要核对运行环境、题录、工况与数值、期刊台账、采集计划、审稿依据或 Origin 分组回读时，查阅[本地检查命令与输入格式](references/checks/cli.md)。按需运行对应命令，说明检查范围及未覆盖部分。对完全相同的多组曲线，先核实是否共用基准工况。

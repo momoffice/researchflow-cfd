@@ -14,6 +14,7 @@ from rfrefs import audit
 from rfgates import journal, plan, review
 from rfnumbers import compare
 from rffigure import figure
+from rfanalysis import register, run_analysis, origin_table
 
 
 def run(args):
@@ -28,6 +29,7 @@ def run(args):
     if args.action=="plan":return plan(paths[0])
     if args.action=="review":return review(root,paths[0])
     if args.action=="figure":return figure(root,paths[0],args.purpose)
+    if args.action in ("grid","timestep","fft"):return run_analysis(root,paths[0],args)
     raise ValueError("未知命令")
 
 
@@ -45,15 +47,23 @@ def main():
         sub.add_argument("--root",required=True,type=Path)
         sub.add_argument("file",nargs=n,help="相对于项目根目录的文件名")
         if name=="figure":sub.add_argument("--purpose",required=True,choices=["exercise","research"])
+    register(commands)
     args=cli.parse_args()
+    export=getattr(args,"format",None) in ("csv","welch-csv")
     try:
         result=run(args)
         code=0 if result["status"]=="ok" else 1
+        if export and result["status"]!="blocked":
+            view=origin_table(result,args.format)
+            if result["warnings"]:
+                print(json.dumps(result["warnings"],ensure_ascii=False),file=sys.stderr)
+            print(view,end="")
+            return code
     except (ValueError,OSError,UnicodeError,KeyError,OverflowError,RecursionError,
             ParseError,csv.Error,zipfile.BadZipFile,ArithmeticError,RuntimeError) as exc:
         result={"status":"invalid","reason":str(exc),"scientific_review":"not_performed"}
         code=2
-    print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2))
+    print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2),file=sys.stderr if export else sys.stdout)
     return code
 
 if __name__=="__main__":
