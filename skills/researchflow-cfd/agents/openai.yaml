@@ -1,0 +1,6 @@
+interface:
+  display_name: "ResearchFlow CFD"
+  short_description: "按需核对流体仿真论文的工况、数据、Origin 图件与结论依据"
+  default_prompt: "请使用 $researchflow-cfd 检查当前 CFD 论文的关键证据和待核实项。"
+policy:
+  allow_implicit_invocation: false
