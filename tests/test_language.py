@@ -6,6 +6,138 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"skills/researchflow-cfd/scripts"))
 from rflanguage import compare_text, suggest
+from test_phase2 import Local, co
+from test_word import BEG, SEP, END, package, Document
+from test_word110 import para, run
+from test_citations import cite
+from xml.sax.saxutils import escape
+
+
+class ClaimOrder(Local):
+    """Keep citation numbers and fields fixed while changing the surrounding text."""
+    def check_pair(self, old, new, mode, *, fields=False, mixed=False):
+        from test_text110 import F2
+        count=len(list(self.tmp.glob("*.json")))
+        source,other,out,prior,plan=(str(count)+suffix for suffix in
+                                     ("-a.docx","-b.docx","-out.docx","-old.docx",".json"))
+        def sample(items,verb):
+            body=""
+            for n,claim in enumerate(items,1):
+                mark=run(f"[{n}]")
+                if fields:
+                    code=escape(cite((n*101,),f"[{n}]"))
+                    mark=BEG+"<w:r><w:instrText>"+code+"</w:instrText></w:r>"+SEP+mark+END
+                body+=run(claim+" ")+mark+run(". " if n<len(items) else ".")
+            text=para(body)+(para(run("The findings "+verb+" that heating occurred.")) if mixed else "")
+            return package(text+para(run("References"))+
+                           "".join(para(run(f"[{i}] Test {i*101}.")) for i in range(1,len(items)+1)))
+        a=self.put(source,sample(old,"indicates"))
+        b=self.put(other,sample(new,"indicate"))
+        previous=self.put(prior,package())
+        hashes=co.sha(a),co.sha(previous)
+        edits=[dict(paragraph=1,before=x,after=y,reason="Synthetic edit") for x,y in zip(old,new)]
+        if mixed:edits.append(dict(paragraph=2,before="indicates",after="indicate",reason="Agreement"))
+        self.put(plan,dict(source_sha256=hashes[0],edits=edits))
+        if fields:
+            self.assertEqual(F2.invoke(self,"word",source)["citations"]["endnote_records"],len(old))
+        compare=F2.invoke(self,"word",source,other)
+        preview=F2.invoke(self,"polish",source,"--plan",plan)
+        self.assertFalse(preview["written"] or (self.tmp/out).exists())
+        actual=F2.invoke(self,"polish",source,"--plan",plan,"--output",out)
+        conflict=F2.invoke(self,"polish",source,"--plan",plan,"--output",prior)
+        self.assertEqual(hashes,(co.sha(a),co.sha(previous)))
+        self.assertEqual(compare["changed_paragraphs"],preview["changed_paragraphs"])
+        self.assertEqual(preview["changed_paragraphs"],actual["changed_paragraphs"])
+        self.assertEqual(preview["status"],actual["status"])
+        change=actual["changed_paragraphs"][0]
+        allow=mode=="allow"
+        self.assertEqual((compare["status"],actual["status"],actual["written"],(self.tmp/out).exists()),
+                         ("review" if allow else "blocked","review" if allow else "blocked",allow,allow),change)
+        if allow:
+            self.assertFalse(change["warnings"]+change["issues"])
+            self.assertEqual(conflict["status"],"invalid")
+            result=Document.read(self.tmp/out)
+            self.assertEqual(result.texts,Document.read(b).texts)
+            self.assertEqual(result.skeleton,Document.read(a).skeleton)
+            self.assertEqual(result.inventory,Document.read(a).inventory)
+            self.assertTrue(actual["protected_xml_equal"])
+        else:
+            self.assertEqual((conflict["status"],conflict["written"]),("blocked",False))
+            self.assertTrue(any("[1]" in msg and mode in msg for msg in change["issues"]),change)
+
+    def test_swap_plain_and_closed_fields(self):
+        for a,b in [("Oil displaced water","Water displaced oil"),
+                    ("Hydrogen was injected into nitrogen","Nitrogen was injected into hydrogen"),
+                    ("Swirling flow stabilized the flame","The flame stabilized swirling flow"),
+                    ("Buoyancy damped turbulence","Turbulence damped buoyancy"),
+                    ("Argon displaced helium","Helium displaced argon")]:
+            for fields,mixed in [(False,False),(False,True),(True,True)]:
+                for x,y in [(a,b),(b,a)]:
+                    with self.subTest(x=x,fields=fields,mixed=mixed):
+                        self.check_pair([x,y],[y,x],"跨论断移引",fields=fields,mixed=mixed)
+
+    def test_direction_with_equal_word_counts(self):
+        for a,b in [("Oil displaced water","Water displaced oil"),
+                    ("Oil was displaced by water","Water was displaced by oil"),
+                    ("Hydrogen was injected into nitrogen","Nitrogen was injected into hydrogen"),
+                    ("Heat flowed from copper to brass","Heat flowed from brass to copper"),
+                    ("Swirling flow stabilized the flame","The flame stabilized swirling flow")]:
+            for x,y in [(a,b),(b,a)]:
+                with self.subTest(x=x):
+                    self.check_pair([x],[y],"反转",fields=True,mixed=True)
+
+    def test_voice_with_trailing_conditions(self):
+        for verb in ("displaced","governed","dominated","suppressed","damped","enhanced"):
+            for suffix in (""," in the chamber"," during injection"):
+                a="Buoyancy "+verb+" turbulence"+suffix
+                b="Turbulence was "+verb+" by buoyancy"+suffix
+                for x,y in [(a,b),(b,a)]:
+                    with self.subTest(x=x):
+                        self.check_pair([x],[y],"allow",fields=True,mixed=True)
+        for a,b in [("Argon displaced helium","Helium was displaced by argon"),
+                    ("We attributed heating to friction","Heating was attributed to friction"),
+                    ("We attribute heating to friction","Heating is attributed to friction"),
+                    ("We obtained the results in the tank","The results were obtained in the tank")]:
+            for x,y in [(a,b),(b,a)]:
+                with self.subTest(x=x):
+                    self.check_pair([x],[y],"allow",fields=True,mixed=True)
+
+    def test_causal_direction_without_citations(self):
+        for verb in ("governed","dominated","suppressed","damped","enhanced"):
+            with self.subTest(verb=verb):
+                self.assertTrue(compare_text("Friction "+verb+" heating.",
+                                             "Heating "+verb+" friction.")["issues"])
+        base="We attributed heating to friction."
+        self.assertTrue(compare_text(base,"Friction was attributed to heating.")["issues"])
+        self.assertEqual(compare_text(base,"Heating was attributed to friction."),dict(issues=[],warnings=[]))
+        self.assertEqual(compare_text("The enhanced model shows improvement.",
+                                      "The enhanced model shows an improvement."),dict(issues=[],warnings=[]))
+
+    def test_finite_voice_and_modifier(self):
+        for active,passive in [("governs","governed"),("dominates","dominated"),
+                               ("suppresses","suppressed"),("damps","damped"),("enhances","enhanced")]:
+            with self.subTest(verb=active):
+                self.check_pair(["Buoyancy "+active+" turbulence"],
+                                ["Turbulence is "+passive+" by buoyancy"],"allow")
+        self.check_pair(["Buoyancy strongly damped turbulence"],
+                        ["Turbulence was strongly damped by buoyancy"],"allow")
+        self.check_pair(["The investigators attribute heating to friction"],
+                        ["Heating is attributed to friction by the investigators"],"allow",fields=True)
+
+    def test_modifier_is_not_active_cause(self):
+        for prefix in ("A damped mode","The enhanced model","An enhanced formulation"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(compare_text(prefix+" was analyzed.",prefix+" was examined."),
+                                 dict(issues=[],warnings=[]))
+
+    def test_ambiguous_reordering_or_unsupported_paraphrase(self):
+        for a,b in [("We measured drag and lift [1].","We measured lift and drag [1]."),
+                    ("See Sec. B. Heating took longer [1].","See Sec. B [1]. Heating took longer."),
+                    ("A probe was utilized to measure drag [1].","A probe was used to measure drag [1].")]:
+            with self.subTest(a=a):
+                risk=compare_text(a,b)
+                self.assertFalse(risk["issues"])
+                self.assertIn("无法唯一确认引文归属"," ".join(risk["warnings"]))
 
 
 class Protection(unittest.TestCase):
@@ -231,6 +363,76 @@ class Candidates(unittest.TestCase):
                 ("We tested a time dependent model.","time-dependent")]:
             with self.subTest(old=old):
                 self.assertEqual(suggest(old)[0]["after"],new)
+
+
+class PhysicalTerms(unittest.TestCase):
+    def check_pair(self,left,right,allowed):
+        for old,new in ((left,right),(right,left)):
+            with self.subTest(old=old,new=new):
+                result=compare_text("The model is "+old+".","The model is "+new+".")
+                if allowed:
+                    self.assertEqual(result,dict(issues=[],warnings=[]))
+                else:
+                    self.assertTrue(result["issues"],result)
+
+    def test_assumption_polarity(self):
+        for stem in ("adiabatic","isotropic","homogeneous","monotonic","monotone",
+                     "axisymmetric","symmetric","laminar","turbulent","linear","linearity",
+                     "equilibrium","hydrostatic"):
+            for link in ("","-","－"):
+                self.check_pair(stem,"non"+link+stem,False)
+        self.check_pair("non-axisymmetric","non-symmetric",False)
+        self.check_pair("non-axisymmetric","asymmetric",False)
+        self.check_pair("adiabatic","diabatic",False)
+        self.check_pair("none","nonlinear",False)
+
+    def test_lexical_equivalence(self):
+        for stem in ("uniform","dimensional","adiabatic","turbulent","hydrostatic","equilibrium"):
+            self.check_pair("non-"+stem,"non"+stem,True)
+        for left,right in (("non-steady","transient"),("non-compressible","incompressible"),
+                           ("non-adiabatic","diabatic"),("non-isotropic","anisotropic"),
+                           ("non-homogeneous","heterogeneous"),("non-convergent","unconverged")):
+            self.check_pair(left,right,True)
+
+    def test_non_prefix_order(self):
+        from test_text110 import F2
+        for stem in ("hydrostatic","isobaric"):
+            a=f"{stem.capitalize()} flow was observed upstream. Non-{stem} flow was observed downstream."
+            b=f"Non-{stem} flow was observed upstream. {stem.capitalize()} flow was observed downstream."
+            for old,new in ((a,b),(b,a)):
+                with self.subTest(old=old):
+                    case=F2()
+                    case.setUp()
+                    self.addCleanup(case.doCleanups)
+                    case.check_edit(old,new,"reject",mixed=True)
+            self.check_pair(a,a.replace("Non-","Non"),True)
+        self.check_pair("nonetheless valid","nevertheless valid",True)
+
+    def test_sonic_ranges_and_hyphens(self):
+        for link in "-‐‑‒–—－":
+            self.check_pair("adiabatic","non"+link+"adiabatic",False)
+            self.check_pair("sub"+link+"sonic","super"+link+"sonic",False)
+            self.check_pair("trans"+link+"sonic","hyper"+link+"sonic",False)
+            for prefix in ("sub","super","trans","hyper"):
+                joined="transonic" if prefix=="trans" else prefix+"sonic"
+                self.check_pair(prefix+link+"sonic",joined,True)
+        self.check_pair("transonic","sonic",False)
+        self.check_pair("transonic","turbulent",False)
+        self.check_pair("transonic","hydrostatic",False)
+
+    def test_assumption_edit_batch(self):
+        from test_text110 import F2
+        for left,right,mode in (("adiabatic","non－adiabatic","reject"),
+                                ("sub—sonic","super—sonic","reject"),
+                                ("hydrostatic","non-hydrostatic","reject"),
+                                ("non-uniform","nonuniform","allow"),
+                                ("non-dimensional","nondimensional","allow")):
+            for old,new in ((left,right),(right,left)):
+                with self.subTest(old=old,new=new):
+                    case=F2()
+                    case.setUp()
+                    self.addCleanup(case.doCleanups)
+                    case.check_edit("The model is "+old+".","The model is "+new+".",mode,mixed=True)
 
 
 if __name__=="__main__":unittest.main()

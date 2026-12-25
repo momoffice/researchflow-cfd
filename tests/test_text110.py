@@ -2,8 +2,11 @@
 import json
 import subprocess
 import sys
+import tempfile
 from contextlib import redirect_stderr, redirect_stdout
+from decimal import Decimal
 from io import StringIO
+from pathlib import Path
 from unittest.mock import patch
 from xml.sax.saxutils import escape
 
@@ -126,6 +129,115 @@ class F2(Local):
                     self.assertIn("→",reasons)
                 else:
                     self.assertIn("无法",reasons)
+
+    def check_connectors(self,rows,ratios):
+        """One physical edit in each direction. Compare structured and literal paths."""
+        def table(lines):
+            return "case,metric,value,unit\n\n"+"".join(
+                f"A,q{i},{line.replace(' ',',',1)}\n" for i,line in enumerate(lines))
+        for reverse in (False,True):
+            left,right=zip(*rows)
+            if reverse:left,right=right,left
+            expected=[Decimal(1)/n if reverse else Decimal(n) for n in ratios]
+            a,b=" and ".join(left)," and ".join(right)
+            for suffix,x,y in (("txt",a,b),("csv",table(left),table(right))):
+                with self.subTest(action=suffix,before=a,after=b):
+                    src=self.put("a."+suffix,x)
+                    dst=self.put("b."+suffix,y)
+                    result=self.invoke("diff",src.name,dst.name)
+                    self.assertEqual(result["status"],"blocked" if expected else "ok")
+                    if not expected:continue
+                    self.assertIn("unit_changes",result)
+                    changes=result["unit_changes"]
+                    self.assertEqual([Decimal(c["ratio"]) for c in changes],expected)
+                    for i,c in enumerate(changes):
+                        for side,text,lines in (("before",a,left),("after",b,right)):
+                            pos=c[side]
+                            self.assertEqual(pos["raw"],lines[i].split(" ",1)[1])
+                            if suffix=="txt":
+                                self.assertEqual(text[pos["start"]:pos["end"]],pos["raw"])
+                            else:
+                                self.assertEqual((pos["record"],pos["line"]),(i+1,i+3))
+            for mixed in (False,True):
+                with self.subTest(action="docx",before=a,after=b,mixed=mixed):
+                    with tempfile.TemporaryDirectory(dir=self.tmp) as root, patch.object(self,"tmp",Path(root)):
+                        self.check_edit(a,b,"reject",mixed=mixed)
+                        pair=self.invoke("word","source.docx","manual.docx")
+                        change=pair["changed_paragraphs"][-1]
+                    diagnostics=[Decimal(msg.rsplit("单位倍率 ",1)[1])
+                                 for msg in change["issues"] if "单位倍率 " in msg]
+                    if expected:self.assertEqual(diagnostics,expected)
+
+    def test_unit_connectors_scales(self):
+        for old,new,scale in [
+            ("5 kJ／(kg K)","5 kJ／(mg K)",1000000),
+            ("5 W／(cm² K)","5 W／(mm² K)",100),
+            ("5 W∕(cm² K)","5 W∕(mm² K)",100),
+            ("5 W/（cm² K）","5 W/（mm² K）",100),
+            ("5 kJ×kg⁻¹×K⁻¹","5 kJ×mg⁻¹×K⁻¹",1000000),
+            ("5 kg.cm^-3","5 kg.mm^-3",1000),
+            ("5 kg．cm^-3","5 kg．mm^-3",1000),
+            ("5 kJ＊kg⁻¹＊K⁻¹","5 kJ＊mg⁻¹＊K⁻¹",1000000),
+            ("5 kJ/(kg K)","5 kJ/(mg K)",1000000),
+            ("5 W/(cm² K)","5 W/(mm² K)",100),
+            ("1.2 kg／m³","1.2 kg／cm³",1000000),
+            ("0.6 W⁄(m·K)","0.6 W⁄(mm·K)",1000),
+            ("0.6 W∕（cm.K）","0.6 W∕（mm.K）",10),
+        ]:
+            self.check_connectors([(old,new)],[scale])
+
+    def test_unit_connectors_mixed(self):
+        self.check_connectors([("1.2 kg／cm³","1.2 kg／mm³"),
+                               ("0.6 W⁄(cm·K)","0.6 W⁄(mm·K)")],[1000,10])
+
+    def test_registered_viscosity_dot(self):
+        for dot in (".","．"):
+            u="mPa"+dot+"s"
+            with self.subTest(unit=u):
+                self.assertEqual(numeric.unit_at("5 "+u+". Next",1),(u,2+len(u)))
+                for a,b in (("5 "+u,"5"),("5","5 "+u)):
+                    self.assertEqual(self.invoke("diff",self.put("a.txt",a).name,
+                                                 self.put("b.txt",b).name)["status"],"blocked")
+                self.check_connectors([("1 Pa.s","1000 "+u)],[])
+                self.check_connectors([("5 "+u,"5 Pa.s")],[1000])
+        self.assertEqual(numeric.unit_at("5 cells.s",1),("",1))
+
+    def test_unit_connectors_equivalent(self):
+        for old,new in [
+            ("5 kJ/(kg·K)","5000 J/(kg K)"),("5 kJ·(kg·K)⁻¹","5000 J/(kg K)"),
+            ("1.5×10⁻⁵ m² s⁻¹","15 mm²/s"),("1.2 kg/m³","0.0012 g/cm³"),
+            ("0.6 kW／(m·K)","600 W/(m·K)"),("1 Pa.s","1000 mPa·s"),
+            ("5 kg.cm^-3","5000000 kg/m³"),("5 kJ×kg⁻¹×K⁻¹","5000 J/(kg K)"),
+        ]:
+            self.check_connectors([(old,new)],[])
+        text="The simulations indicates that the density was 1.2 kg／m³."
+        self.check_edit(text,text.replace("indicates","indicate"),"allow")
+
+    def test_unit_connectors_offsets_and_unknowns(self):
+        for unit in ("kJ／(kg X)","W／(m² K","W／(cm.K","W×(cm² K","W/(","W/（cm² ?）",
+                     "kJ/(K·kg)","N×m","kPa⁄m²"):
+            with self.subTest(unit=unit):
+                text="1 ㎝; 3 ℃ and 5 "+unit
+                src=self.put("a.txt",text)
+                result=self.invoke("diff",src.name,src.name)
+                self.assertEqual(result["status"],"review")
+                self.assertEqual([p["raw"] for p in result["unknown_units"]],[unit,unit])
+                for p in result["unknown_units"]:
+                    self.assertEqual(text[p["start"]:p["end"]],unit)
+                dst=self.put("b.txt",text.replace(unit,"W"))
+                self.assertEqual(self.invoke("diff",src.name,dst.name)["status"],"blocked")
+                csv=self.put("a.csv","case,metric,value,unit\nA,q,5,"+unit)
+                self.assertEqual(self.invoke("diff",csv.name,csv.name)["status"],"invalid")
+                self.check_edit(text,text.replace(unit,"W"),"reject")
+
+    def test_unit_connectors_prose_and_dimensions(self):
+        for tail in (".",". Next",".Next","．Next"," × 3 m","×3 m"," ×"," × 0.5 m"," / (3 m)"):
+            self.assertEqual(numeric.unit_at("5 m"+tail,1),("m",3),tail)
+        for text in ("5 m × 3 m","5 m×3 m","5 m. Next, 3 m."):
+            self.assertEqual(numeric.extract(text),numeric.extract("5 m; 3 m"))
+        self.assertEqual(numeric.extract("5-10 m × 3-5 m"),numeric.extract("5 m; 10 m; 3 m; 5 m"))
+        self.assertEqual(numeric.extract("1.5×10⁻⁵ m² s⁻¹"),numeric.extract("1.5e-5 m²/s"))
+        self.assertEqual(numeric.unit_at("5 Pa.s. Next",1),("Pa.s",6))
 
     def test_factor_changes(self):
         for u,v,factor,magnitude in [("kg cm⁻³","kg mm⁻³","cm",1000),

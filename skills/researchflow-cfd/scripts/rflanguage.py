@@ -62,12 +62,23 @@ _FROM = (r"due to(?: the fact that)?|because(?: of)?|result(?:s|ed|ing)? from|"
 _TO = (r"caus(?:e[ds]?|ing)|lead(?:s|ing)? to|led to|result(?:ed|ing)? in|"
        r"(?<!the )(?<!these )(?<!our )(?<!their )(?<!those )results in|"
        r"(?<!the )(?<!a )result in|driv(?:e[sn]?|ing)|drove|induc(?:e[ds]?|ing)|"
-       r"trigger(?:s|ed|ing)?|generat(?:e[ds]?|ing)|produc(?:e[ds]?|ing)")
+       r"trigger(?:s|ed|ing)?|generat(?:e[ds]?|ing)|produc(?:e[ds]?|ing)|"
+       r"govern(?:s|ed|ing)?|dominat(?:e[ds]?|ing)|suppress(?:es|ed|ing)?|"
+       r"damp(?:s|ed|ing)?|enhanc(?:e[ds]?|ing)|"
+       r"attribut(?:e[ds]?|ing)(?=\s+(?!to\b)[^;.!?]+\bto\b)")
 _CAUSE=re.compile(rf"\b(?:(?P<reverse>{_FROM})|{_TO})\b",re.I)
+_TAIL=re.compile(r"\s+(?:in|at|on|under|during|within|across|through|for|from|to|into|using|with|after|before)\b",re.I)
+_PASSIVE=re.compile(r"(.+?)\s+(is|are|was|were|be|been|being)\s+"
+                    r"((?:[a-z]+ly\s+)?)([a-z]+ed|found|shown|known|driven|seen|given|taken|built|kept)"
+                    r"(?:\s+(.*))?",re.I)
+_PRESENT={"governed":"govern","dominated":"dominate","suppressed":"suppress",
+          "damped":"damp","enhanced":"enhance"}
+_ATTRIBUTION=re.compile(r"(.+?)\s+attribut(?:e[ds]?|ing)\s+(?!to\b)(.+?)\s+to\s+(.+)",re.I)
+_ATTRIBUTOR=re.compile(r"\s+by\s+((?:the\s+)?(?:authors?|researchers?|investigators?)|us)$",re.I)
 _LOCATION = re.compile(r"\bresults(?=\s+in\s+(?:fig(?:ure)?s?|tab(?:le)?s?|sec(?:tion)?s?|"
                        r"eq(?:uation)?s?|appendix|case|run)\.?\s+[\[(]?(?:S?\d+|[A-Z]\b))",re.I)
 _CLAUSE=re.compile(r";|[。！？!?]|\.(?=\s+[A-Z]|$)|,\s+(?=(?:but|and|while|whereas|however)\b)")
-_HY=r"[-‐‑‒–]"
+_HY=r"[-‐‑‒–—－]"
 _LINK=rf"(?:{_HY}| )"
 _QUANTITY_WORD=re.compile(
     r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|"
@@ -84,21 +95,85 @@ def _argument(s):
     return re.sub(r"\b(?:the|a|an)\s+","",s.casefold().strip(" \t,.:"))
 
 
+def _agent_tail(text):
+    # In "by buoyancy in the chamber", the location describes the event.
+    tail=_TAIL.search(text)
+    return (text[:tail.start()],text[tail.start():]) if tail else (text,"")
+
+
+def _attributed_to(text):
+    # Keep the source of the attribution separate from its physical cause.
+    who=_ATTRIBUTOR.search(text)
+    if not who:return "",text
+    return ("we" if who[1].lower()=="us" else who[1]),text[:who.start()]
+
+
+def _voice(text):
+    """Put simple passive clauses in agent, predicate, patient, adjunct order."""
+    attribution=_ATTRIBUTION.fullmatch(text)
+    if attribution:
+        actor,effect,cause=attribution.groups()
+        return f"{actor} attributed {effect} to {cause}"
+    match=_PASSIVE.fullmatch(text)
+    if not match:return text
+    patient,aux,adverb,verb,rest=match.groups("")
+    if verb.lower()=="attributed" and rest.lower().startswith("to "):
+        actor,cause=_attributed_to(rest[3:])
+        return f"{actor} {adverb}attributed {patient} to {cause}"
+    if rest.lower().startswith("by "):
+        agent,tail=_agent_tail(rest[3:])
+        if aux.lower() in {"is","are"}:verb=_PRESENT.get(verb.lower(),verb)
+        return f"{agent} {adverb}{verb} {patient}{tail}"
+    # The implicit agent can correspond to "we" in an active sentence.
+    return f"{adverb}{verb} {patient} {rest}"
+
+
 def _causal_view(s):
     """Compare canonical agent → effect order only inside single-predicate clauses."""
     roles=[]; parts=[]
     for clause in _CLAUSE.split(_LOCATION.sub("findings",_CITE.sub("",s))):
-        hits=list(_CAUSE.finditer(clause))
+        clause=clause.strip()
+        hits=[]
+        for hit in _CAUSE.finditer(clause):
+            # Standalone participles such as "the enhanced model" are not
+            # active predicates. Keep them in the text for lexical checks.
+            if not hit["reverse"] and re.match(r"(?:govern|dominat|suppress|damp|enhanc)",hit[0],re.I) and (
+                    not clause[:hit.start()].strip() or not clause[hit.end():].strip()
+                    or re.search(r"\b(?:a|an|the|this|these|is|are|was|were|be|been|being)\s+$",
+                                 clause[:hit.start()],re.I)):
+                continue
+            hits.append(hit)
         if len(hits)!=1:
             if hits:roles.append(("ambiguous",clause.casefold(),""))
-            parts.append(clause)
+            parts.append(_voice(clause) if not hits and " by " in clause.lower() else clause)
             continue
         m=hits[0]
         left,right=clause[:m.start()].strip(),clause[m.end():].strip()
         reverse=bool(m["reverse"])
         agent,effect=(right,left) if reverse else (left,right)
-        roles.append(("from" if reverse else "to",_argument(agent),_argument(effect)))
-        parts.append(" ".join((agent,m[0],effect)))
+        actor=tail=""
+        predicate=m[0]
+        if reverse and predicate.lower().endswith(" by"):
+            agent,tail=_agent_tail(right)
+            passive=_PASSIVE.fullmatch(clause)
+            if passive and passive[3]:
+                effect=passive[1]
+                agent+=" "+passive[3].strip()
+            # Match direction and mechanism at the same token as in active voice.
+            predicate=predicate.split()[-2]
+        elif reverse and predicate.lower().endswith("attributed to"):
+            actor,agent=_attributed_to(right)
+        elif not reverse and predicate.lower().startswith("attribut"):
+            # We attribute X to Y: Y is the cause, not the writer.
+            attribution=_ATTRIBUTION.fullmatch(clause)
+            if not attribution:
+                roles.append(("ambiguous",clause.casefold(),""))
+                parts.append(clause)
+                continue
+            actor,effect,agent=attribution.groups()
+            predicate="attributed to"
+        roles.append(("from" if reverse else "to",_argument(agent),_argument(effect+tail)))
+        parts.append(" ".join((actor,agent,predicate,effect+tail)))
     return "; ".join(parts),roles
 
 
@@ -162,16 +237,22 @@ _GROUPS = {
         "compressible":r"compressible","incompressible":rf"(?:in|non){_LINK}?compressible",
         "viscous":r"viscous","inviscid":r"inviscid",
         "nonisothermal":rf"non{_LINK}?isothermal","isothermal":r"isothermal",
-        "adiabatic":r"adiabatic","diabatic":r"diabatic",
-        "laminar":r"laminar","turbulent":r"turbulent","transitional":r"transitional",
+        "nonadiabatic":rf"(?:non|un){_LINK}?adiabatic|diabatic","adiabatic":r"adiabatic",
+        "nonlaminar":rf"non{_LINK}?laminar","laminar":r"laminar",
+        "nonturbulent":rf"non{_LINK}?turbulent","turbulent":r"turbulent","transitional":r"transitional",
         "semiimplicit":rf"semi{_LINK}?implicit","implicit":r"implicit","explicit":r"explicit","upwind":r"upwind","central":r"central",
-        "isotropic":r"isotropic","anisotropic":r"anisotropic",
-        "homogeneous":r"homogeneous","heterogeneous":r"heterogeneous",
+        "anisotropic":rf"(?:an|non{_LINK}?)isotropic","isotropic":r"isotropic",
+        "heterogeneous":rf"heterogeneous|(?:in|non{_LINK}?)homogeneous","homogeneous":r"homogeneous",
         "local":r"local(?:ly)?","global":r"global(?:ly)?",
         "nonnewtonian":rf"non{_LINK}?newtonian","newtonian":r"newtonian",
-        "subsonic":r"subsonic","supersonic":r"supersonic","sonic":r"sonic",
-        "monotonic":r"monotonic|monotone","oscillatory":r"oscillatory",
-        "axisymmetric":r"axisymmetric","asymmetric":r"asymmetric",
+        "hypersonic":rf"hyper{_HY}?sonic","supersonic":rf"super{_HY}?sonic",
+        "transonic":rf"transonic|trans{_HY}sonic","subsonic":rf"sub{_HY}?sonic","sonic":r"sonic",
+        "nonmonotonic":rf"non{_LINK}?monoton(?:ic|e)","monotonic":r"monotonic|monotone","oscillatory":r"oscillatory",
+        # A non-axisymmetric flow can still have a plane of symmetry.
+        "nonaxisymmetric":rf"non{_LINK}?axisymmetric","axisymmetric":r"axisymmetric",
+        "asymmetric":rf"asymmetric|non{_LINK}?symmetric","symmetric":r"symmetric",
+        "nonlinear":rf"non{_LINK}?linear(?:ly|ity)?","linear":r"linear(?:ly|ity)?",
+        "nonequilibrium":rf"non{_LINK}?equilibrium","equilibrium":r"equilibrium",
     },
     "qualification": {
         "possibility": r"may|might|possibly|possible|perhaps|potentially|could",
@@ -206,7 +287,7 @@ _GROUPS = {
     "physical": {
         "gas":r"gas(?:es)?", "liquid":r"liquids?", "solid":r"solids?", "melt":r"melts?",
         "cavity":r"cavit(?:y|ies)", "jet":r"jets?", "plume":r"plumes?", "lance":r"lances?",
-        "splash":r"splash(?:es|ing)?", "wave":r"waves?", "turbulence":r"turbulen(?:ce|t)",
+        "splash":r"splash(?:es|ing)?", "wave":r"waves?", "turbulence":rf"(?:non{_LINK}?)?turbulen(?:ce|t)",
         "kinematic":r"kinematic(?=\s+viscosit)", "dynamic":r"dynamic(?=\s+viscosit)",
         "frequency":r"frequenc(?:y|ies)", "amplitude":r"amplitudes?", "period":r"periods?",
         "velocity":r"velocit(?:y|ies)", "speed":r"speeds?", "pressure":r"pressures?",
@@ -271,14 +352,32 @@ def _mask(s,refs):
     return plain,"".join(chars)
 
 
-_FILLER=set("a an the this these those that is are were was be been by we it our dr prof et al and colleagues".split())
+_FILLER=set("a an the this these those that is are were was be been being we it our dr prof et al and colleagues".split())
 _ALIAS={"fig":"figure","figs":"figures","eq":"equation","eqs":"equations",
-        "shows":"show","indicates":"indicate","results":"result","findings":"finding"}
+        "shows":"show","indicates":"indicate","results":"result","findings":"finding",
+        "governs":"govern","dominates":"dominate","suppresses":"suppress","damps":"damp","enhances":"enhance"}
 
 
-def _words(text):
+def _claim_order(text):
+    text=_voice(" ".join(text.split()))
     text=re.sub(r"\b(?:e\.g\.|i\.e\.|for example|that is\b)"," ",text,flags=re.I)
-    return Counter(_ALIAS.get(x,x) for x in re.findall(r"\w+",text.casefold()) if x not in _FILLER)
+    return tuple(_ALIAS.get(x,x) for x in re.findall(r"\w+",text.casefold()) if x not in _FILLER)
+
+
+def _reversed_arguments(a,b):
+    """Check for X predicate Y → Y predicate X, including prepositions."""
+    if len(a)<3 or Counter(a)!=Counter(b):return False
+    first=next((i for i,pair in enumerate(zip(a,b)) if pair[0]!=pair[1]),len(a))
+    end=len(a)
+    while end>first and a[end-1]==b[end-1]:end-=1
+    # A shared prefix or suffix may be part of a noun phrase or an adjunct.
+    for start,stop in ((first,end),(0,end),(first,len(a)),(0,len(a))):
+        x,y=a[start:stop],b[start:stop]
+        for i in range(1,len(x)-1):
+            if (x[i]==y[-1-i] and x[i+1]==y[0] and x[i-1]==y[-1]
+                    and x[i+1:]+(x[i],)+x[:i]==y):
+                return True
+    return False
 
 
 def _citations(s):
@@ -300,28 +399,38 @@ def _citations(s):
         start=stops[i-1][1] if i else 0
         end=stops[i][0] if i<len(stops) else len(s)
         claim=" ".join(plain[start:end].split())
-        anchors.append((m[0],m.start(),i,claim,_words(claim),_words(plain[start:m.start()])))
+        anchors.append((m[0],m.start(),i,claim,_claim_order(claim),_claim_order(plain[start:m.start()])))
     return anchors
 
 
 def _check_citations(before,after,issues,warnings):
     left,right=_citations(before),_citations(after)
     if [a[0] for a in left]!=[b[0] for b in right]:
-        issues.append("引文、方括号内编号或次序有变化")
+        def label(item):
+            return f"{item[0]}「{item[3]}」" if item else "缺失"
+        for a,b in zip_longest(left,right):
+            if not a or not b or a[0]!=b[0]:
+                issues.append(f"引文、方括号内编号或次序有变化：{label(a)} → {label(b)}")
+                break
         return
     if not left:return
     # A changed punctuation count or word set alone is inconclusive. Look for
     # the same two assertions in both versions before declaring a reassignment.
     atext,btext=(" ".join(_CITE.sub(" ",s).casefold().split()) for s in (before,after))
+    old_claims={a[4] for a in left}
+    new_claims={b[4] for b in right}
     for a,b in zip(left,right):
         cite,x,i,claim,words,preceding=a
         _,y,j,other,keys,prior=b
         if i==j and words==keys and preceding==prior:continue
         trace=f"引文 {cite}（字符 {x+1} → {y+1}）论断「{claim}」→「{other}」"
-        if (words and keys and words!=keys and claim.casefold() in btext and
-                other.casefold() in atext and (i!=j or claim.casefold() not in other.casefold()
-                                               and other.casefold() not in claim.casefold())):
+        reappears=(claim.casefold() in btext and other.casefold() in atext
+                    and (i!=j or claim.casefold() not in other.casefold()
+                         and other.casefold() not in claim.casefold()))
+        if words and keys and words!=keys and (reappears or words in new_claims or keys in old_claims):
             issues.append(trace+"，跨论断移引")
+        elif words!=keys and _reversed_arguments(words,keys):
+            issues.append(trace+"，论断施受角色或作用方向反转")
         else:
             warnings.append(trace+"，无法唯一确认引文归属，请核对原论断")
 
@@ -336,6 +445,19 @@ def _term_change(pattern,before,after):
     return ""
 
 
+_NON_STEM=re.compile(rf"\b(?:(?!nonetheless\b)non{_HY}?([a-z]{{3,}})|[a-z]{{3,}})\b",re.I)
+
+
+def _non_terms(s):
+    # Count both polarities in order only for stems with an unregistered
+    # negative form. Registered terms already account for other synonyms.
+    if "non" not in s.casefold():return []
+    words=list(_NON_STEM.finditer(s))
+    stems={m[1].casefold() for m in words if m[1]
+           and not any(_PATTERNS[k].fullmatch(m[0]) for k in ("method","state"))}
+    return [(stem,bool(m[1])) for m in words if (stem:=(m[1] or m[0]).casefold()) in stems]
+
+
 def _anchors(s):
     # Punctuation-only English editing should preserve the scientific symbols.
     return {
@@ -346,6 +468,7 @@ def _anchors(s):
         "隐藏格式、控制符或换行标记":[(c,s[max(i-1,0):i],s[i+1:i+2]) for i,c in enumerate(s)
                               if category(c) in {"Cc","Cf","Cs","Zl","Zp"}],
         "工况、测点或算例编号":_CASE.findall(s),
+        "否定前缀修饰的专业术语":_non_terms(s),
         "起止值、变化量或终值的表达":_PHASE.findall(s.lower()),
     }
 

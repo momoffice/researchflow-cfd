@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 1.1.0-r2
+# ResearchFlow CFD · 1.1.0-r3
 
-**1.1 候选　Fluent 导出复验**
+**1.1 候选　物理含义与引文保护**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-在原候选上补充对指定 Fluent 导出格式的检查记录。
+改进 Unicode 复合单位的识别，检查润色是否翻转物理假设或改变因果施受关系。
 
-R2 是验收轮次。它与 R1 的运行 ZIP 逐字节一致，不能据此推及任意格式或求解器版本。
+对带 EndNote 域的正文，区分合法主被动转换和实际论断变化。
 
 ## 后续变化
 
-R3 收紧物理假设、复合单位和引文附近的改写检查。
+1.1.0 正式版沿用这份获批运行包，没有额外改动运行逻辑。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.1.0-r2/researchflow-cfd-1.1.0-r2.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.1.0-r2) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.1.0-r3/researchflow-cfd-1.1.0-r3.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.1.0-r3) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 

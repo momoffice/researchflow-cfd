@@ -72,15 +72,23 @@ _SPACE=r"[^\S\r\n]"
 _POWER=rf"(?:\^?[+\-−]?\d+|{_SUP})"
 _BASE=r"[A-Za-zµμ°Ω%％﹪℃℉KＡ-Ｚａ-ｚ\u3380-\u33df]+"
 _ATOM=rf"{_BASE}{_POWER}?"
-_JOIN=rf"{_SPACE}*[/·⋅∙*]{_SPACE}*"
-_GROUP=rf"\({_SPACE}*{_ATOM}(?:(?:{_JOIN}|{_SPACE}+){_ATOM})*{_SPACE}*\)"
+# Match equivalent single code points directly in the source. Never copy or
+# normalize a whole paragraph for each number (㎝ and ℃ expand under NFKC).
+_SLASHES="/／∕⁄"
+_DOT=".．"
+_JOIN=rf"{_SPACE}*[{_SLASHES}·⋅∙*＊×]{_SPACE}*"
+_GROUP=rf"[(（]{_SPACE}*{_ATOM}(?:(?:{_JOIN}|{_SPACE}+|[{_DOT}]){_ATOM})*{_SPACE}*[)）]"
 _FIRST=re.compile(rf"{_SPACE}*(?P<unit>percentage points(?![A-Za-z])|个百分点|比例|{_ATOM})")
-_CONTINUE=re.compile(rf"{_JOIN}(?:{_ATOM}|{_GROUP}{_POWER}?)|{_SPACE}+(?:{_BASE}|{_GROUP}){_POWER}")
+_CONTINUE=re.compile(rf"(?:{_JOIN}|[{_DOT}])(?:{_ATOM}|{_GROUP}{_POWER}?)|{_SPACE}+(?:{_BASE}|{_GROUP}){_POWER}")
 _PAIR=re.compile(rf"{_SPACE}+(?P<next>[ms])(?!{_BASE}|{_POWER})")
 _PAIRS={("Pa","s"),("mPa","s"),("N","m")}
-_BROKEN=re.compile(rf"{_SPACE}*[/·⋅∙*^](?:{_SPACE}*\([^)\n,;；。.]{{0,160}})?")
+# A sentence stop and an arithmetic × must never count as dangling operators.
+_OPERAND=rf"{_SPACE}*(?:[(（]{_SPACE}*)?[+−-]?(?:\d|\.\d)"
+_BAD_GROUP=re.compile(rf"{_JOIN}[(（](?!{_OPERAND})(?:[^)）\n,;；。{_DOT}]|[{_DOT}](?={_BASE})){{0,160}}[)）]?")
+_BROKEN=re.compile(rf"{_SPACE}*[{_SLASHES}·⋅∙*＊^](?!{_OPERAND})")
 _UNLISTED={"psi","cfm","kcal","Btu","Torr","barG","ppm","wt%","vol%","°F","kWh","mol","NL","Nm3"}
 _RANGE=re.compile(rf"(?<![A-Za-z0-9_.,+\-−–—^])({NUM})([-–—])({NUM})(?![0-9.,+\-−–—])")
+_AFTER_RANGE=re.compile(r"\s*[=+*/^−-]")
 
 
 def unit_at(s,end):
@@ -95,6 +103,13 @@ def unit_at(s,end):
     pair=_PAIR.match(s,pos)
     if pair and (first,pair["next"]) in _PAIRS:pos=pair.end()
     while (nxt:=_CONTINUE.match(s,pos)):
+        dot=nxt[0][0] in _DOT
+        if dot:
+            # A tight dot is multiplication only before a symbol or power.
+            atom=nxt[0][1:]
+            if not any(c.isdigit() for c in atom) and normalize(atom) not in UNITS:break
+            # mPa is a registered first factor of mPa·s only, not a standalone unit.
+            if pos==m.end() and not known and not marked and (label,normalize(atom)) not in _PAIRS:break
         # A powered extension may follow an engineering symbol, not ordinary
         # words such as "cells in ...". Explicit operators also flag unknowns.
         if pos==m.end() and not known and not marked and nxt[0].lstrip()[0].isalpha():
@@ -102,7 +117,7 @@ def unit_at(s,end):
         pos=nxt.end()
     if known or marked or pos>m.end():
         # Never return an apparently valid numerator for a truncated denominator.
-        tail=_BROKEN.match(s,pos)
+        tail=_BAD_GROUP.match(s,pos) or _BROKEN.match(s,pos)
         if tail:pos=tail.end()
         return s[start:pos],pos
     return "",end
@@ -114,7 +129,7 @@ def intervals(s):
         unit,end=unit_at(s,m.end())
         if not unit or canonical_unit(unit) not in UNITS:continue
         if re.search(r"[=+*/^−-]\s*$",s[max(0,m.start()-12):m.start()]):continue
-        if re.match(r"\s*[=+*/^−-]",s[end:]):continue
+        if _AFTER_RANGE.match(s,end):continue
         yield m,unit
 
 
@@ -133,9 +148,13 @@ WORDS=[r"increas\w*|ris(?:e|es|ing)|higher|增大|升高|增加",
        r"simulation\w*|simulated|仿真|模拟",r"caus(?:e|es|ed|al)|导致",
        r"may|might|possibly|可能",r"\bnot\b|\bno\b|没有|未见|未能|并非"]
 
+_NORMAL_FORM=str.maketrans({"−":"-","≤":"<=","≥":">=","≠":"!=","μ":"µ","⋅":"·","∙":"·","﹪":"%",
+                           **{c:"/" for c in _SLASHES}})
+
+
 def normalize(s):
     s=re.sub(rf"(?:(?<=10)|(?<=[A-Za-zµμ°Ω)]))({_SUP})",r"^\1",s)
-    s=ud.normalize('NFKC',s).translate(str.maketrans({"−":"-","≤":"<=","≥":">=","≠":"!=","μ":"µ","⋅":"·","∙":"·","﹪":"%"}))
+    s=ud.normalize('NFKC',s).translate(_NORMAL_FORM)
     s=re.sub(r"([ms])\^([23])",r"\1\2",s)
     return re.sub(r"(?<=\d)\s*(?:×|x)\s*10\^([+-]?\d+)",r"e\1",s)
 
@@ -163,7 +182,9 @@ _REGISTERED={parts:key for key in UNITS if (parts:=_factors(key))}
 
 
 def canonical_unit(unit):
-    clean=re.sub(r"\s*([/·*()])\s*",r"\1",normalize(unit)).replace("*","·")
+    # Only an isolated unit span reaches here, never prose or a mantissa.
+    clean=re.sub(r"(?<=[A-Za-zµ°Ω%\d)])\.(?=[A-Za-zµ°Ω%(])","·",normalize(unit))
+    clean=re.sub(r"\s*([/·*()])\s*",r"\1",clean.replace("×","·")).replace("*","·")
     if clean in UNITS:return clean
     clean=re.sub(r"\s+","·",clean)
     clean=re.sub(r"^([A-Za-zµ]+)·?\(([^/()]+)\)\^?-1$",r"\1/(\2)",clean)
@@ -275,30 +296,38 @@ def compare_text(a,b):
                   unknown_units=unknown_units,unit_changes=unit_changes,
                   tokens=[x.total(),y.total()],case_linkage="requires_structured_table")
 
-def structured(p):
+def structured(p,*,positions=None):
     signals={}; mandatory={"case","metric","value","unit"}
-    data=table(p)
+    lines=[]
+    data=table(p,line_numbers=lines)
     require(mandatory <= data[0].keys(),"缺少 case,metric,value,unit")
     for n,row in enumerate(data,1):
         require(row["case"] and row["metric"],"空工况或指标")
         op=normalize(row.pop('op',''))
         require(op in ("","<","<=","=",">",">=","!="),"无效比较符")
-        v=normalize(row.pop("value"));unit=canonical_unit(row.pop("unit"))
+        v=normalize(row.pop("value"));raw=row.pop("unit")
+        unit=canonical_unit(raw)
         key=tuple(sorted(row.items()))
         require(key not in signals,"同一行标识重复，需增加测点、窗口或重复序号")
         signals[key]=((op,*quantity(v,unit)),v,unit,n)
+        if positions is not None:positions[key]=dict(raw=raw,record=n,line=lines[n-1])
     return signals
 
 def compare(a,b):
     if not any(p.suffix.lower() in (".csv",".tsv") for p in (a,b)):
         return compare_text(a,b)
     require(all(p.suffix.lower() in (".csv",".tsv") for p in (a,b)),"两侧需同为结构化表")
-    old,new=structured(a),structured(b)
-    issues=[]; equivalent=[]
+    before,after={},{}
+    old,new=structured(a,positions=before),structured(b,positions=after)
+    issues=[]; equivalent=[]; unit_changes=[]
     for k in sorted(old.keys() | new.keys()):
         left=old.get(k);right=new.get(k)
         item={"key":dict(k),"before":left[1:] if left else None,"after":right[1:] if right else None}
         if left is None or right is None or left[0]!=right[0]:
             issues.append(dict(item,op_before=left[0][0] if left else None,op_after=right[0][0] if right else None))
+            if left and right and left[2]!=right[2]:
+                change=unit_change(before[k]["raw"],after[k]["raw"])
+                if change:unit_changes.append(dict(key=dict(k),before=before[k],after=after[k],**change))
         elif left[1:3]!=right[1:3]:equivalent.append(item)
-    return report("bound_measurements",issues,counts=[len(old),len(new)],equivalent=equivalent)
+    return report("bound_measurements",issues,counts=[len(old),len(new)],equivalent=equivalent,
+                  unit_changes=unit_changes)
