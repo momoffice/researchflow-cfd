@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 1.1.0-r1
+# ResearchFlow CFD · 1.1.0-r2
 
-**1.1 候选　数值与文档核查扩展**
+**1.1 候选　Fluent 导出复验**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-加强三级网格分析、单精度时间轴和非 2 的幂长度信号处理。
+在原候选上补充对指定 Fluent 导出格式的检查记录。
 
-改进 Origin 分组核查与 Word 保护。此为 1.1.0 首次候选归档，r1 是本仓库用于区分轮次的标签。
+R2 是验收轮次。它与 R1 的运行 ZIP 逐字节一致，不能据此推及任意格式或求解器版本。
 
 ## 后续变化
 
-R2 补充 Fluent 导出格式的实机复验，运行包保持不变。
+R3 收紧物理假设、复合单位和引文附近的改写检查。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.1.0-r1/researchflow-cfd-1.1.0-r1.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.1.0-r1) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.1.0-r2/researchflow-cfd-1.1.0-r2.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.1.0-r2) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 
