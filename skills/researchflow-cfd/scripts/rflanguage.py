@@ -9,7 +9,7 @@ from itertools import zip_longest
 import re
 from unicodedata import category
 
-from rfcontext import mentions
+from rfcontext import mentions, opposition_flipped
 from rfnumbers import SOURCE_NUMBER, range_spelling, unit_at, unit_change, ASSIGNED_SYMBOL
 
 # Deliberately compare surface values, not dimensionally converted quantities.
@@ -529,42 +529,85 @@ def _semantics(s):
 
 
 _SOURCE_MODIFIER=re.compile(
-    r"\b(?:the|this|these|that|those)\s+(?P<adj>simulated|predicted|measured|experimental|"
-    r"numerical|computational|theoretical|analytical)\s+(?=[a-z])",re.I)
+    r"\b(simulated|predicted|measured|experimental|numerical|computational|theoretical|analytical)"
+    r"\s+(?!(?:the|an?|this|these|that|those|by|as|at|and|or|in|on|for|to|with|from|using|"
+    r"is|are|was|were|has|have|had|be|been)\b)(?=([a-z][\w-]*))",re.I)
 
 
 def _source_compression(before,after):
-    """Permit only removal of a redundant adjective under the same source."""
-    if len(after)>=len(before):return False
-    for m in _SOURCE_MODIFIER.finditer(before):
-        if before[:m.start("adj")]+before[m.end():]!=after:continue
-        prefix=_CLAUSE.split(before[:m.start()])[-1]
-        suffix=_CLAUSE.split(before[m.end():],maxsplit=1)[0]
-        group=_PATTERNS["source"]
-        origin=group.fullmatch(m["adj"]).lastgroup
-        return ({hit.lastgroup for hit in group.finditer(prefix)}=={origin}
-                and all(hit.lastgroup==origin for hit in group.finditer(suffix)))
-    return False
+    """Mask only removed, redundant source adjectives for lexical checks."""
+    def origins(text):
+        found={m.lastgroup for m in _PATTERNS["source"].finditer(text)}
+        if re.search(r"\bCFD\b",text):found.add("simulation")
+        return found
+    if not _SOURCE_MODIFIER.search(before):return before
+    old=origins(before)
+    if len(old)!=1 or origins(after)!=old:return before
+    # Use the adjacent noun phrase as a local anchor, not a determiner or
+    # whole-paragraph equality. Keep predicative and mixed-source uses guarded.
+    retained=Counter(m.groups() for m in _SOURCE_MODIFIER.finditer(after.casefold()))
+    heads=Counter(re.findall(r"\b[a-z][\w-]*",after.casefold()))
+    def trim(m):
+        pair=m[1].casefold(),m[2].casefold()
+        if retained[pair]:
+            retained[pair]-=1
+        elif heads[pair[1]] and not (pair[0].endswith("ed") and re.search(
+                r"\b(?:i|we|you|they|he|she|it|is|are|was|were|be|been|being|has|have|had|"
+                r"CFD|models?|solvers?|methods?|simulations?|experiments?)\s+$",
+                before[max(0,m.start()-24):m.start()],re.I)):
+            heads[pair[1]]-=1
+            return ""
+        return m[0]
+    return _SOURCE_MODIFIER.sub(trim,before)
 
 
-# Keep the assignment of opposed definitions even when both occur in the
-# same paragraph. Independent conditions can move without changing concepts.
-_CONTRASTS=({"总压","静压","动压"},{"表压","绝压"},{"轴频","叶频","导叶频率"},
-            {"静止系","旋转系"},{"气相","液相"},{"水","甘油","空气"})
+# Compare order within one physical axis rather than across independent axes.
+_OPPOSITES={
+    "method":(
+        {"quasisteady","steady","transient"},{"compressible","incompressible"},
+        {"viscous","inviscid"},{"irrotational","rotational"},{"immiscible","miscible"},
+        {"impermeable","permeable"},{"thinning","thickening"},{"compliant","rigid"},
+        {"lean","rich"},{"noncavitating","cavitating"},{"nonisothermal","isothermal"},
+        {"nonadiabatic","adiabatic"},{"laminar","nonlaminar","turbulent","nonturbulent","transitional"},
+        {"implicit","semiimplicit","explicit"},{"upwind","central"},{"isotropic","anisotropic"},
+        {"heterogeneous","homogeneous"},{"local","global"},{"newtonian","nonnewtonian"},
+        {"hypersonic","supersonic","transonic","subsonic","sonic"},
+        {"monotonic","nonmonotonic","oscillatory"},{"axisymmetric","nonaxisymmetric"},
+        {"symmetric","asymmetric"},{"linear","nonlinear"},{"equilibrium","nonequilibrium"}),
+    "physical":({"gas","liquid","solid","melt"},{"kinematic","dynamic"},{"mean","median","range"},
+                {"axial","radial"},{"horizontal","vertical"},{"fine","coarse"}),
+    "state":({"stable","unstable"},{"convergent","divergent","unconverged"},
+             {"independent","dependent"},{"agree","disagree"},{"uniform","nonuniform"}),
+    "direction":({"up","down","unchanged"},{"largest","smallest"},{"below","above"},{"in","out"},
+                 {"high","low"},{"positive","negative"}),
+    "scope":({"significant","substantial","insignificant"},{"at_most","at_least"},{"before","after"}),
+    "qualification":({"possibility","capacity","likely","certain"},{"accurate","inaccurate"},
+                     {"tentative","conclusive"},{"slight","strong"},{"minimum_bound","maximum_bound"},
+                     {"general","all","only"}),
+}
+
+
+# Bare prepositions can introduce an ordinary adjunct. Only compare
+# their order when there is a contrast, not a single moving preposition.
+_SPATIAL=re.compile(r"\b(?:up(?!\s+to\b)|down|over|under|upper|lower)\b",re.I)
+_SPATIAL_PAIRS=({"up","down"},{"over","under"},{"upper","lower"})
 
 
 def _check_concepts(before,after,issues):
     old,new=([item[0] for item in mentions(s,1)] for s in (before,after))
+    a,b=(_SPATIAL.findall(text.casefold()) for text in (before,after))
+    if a!=b:
+        both=set(a+b)
+        for pair in _SPATIAL_PAIRS:
+            if pair<=both and opposition_flipped(a,b,(pair,)):
+                issues.append("空间方位对立词的归属有变化")
+                break
     x,y=Counter(old),Counter(new)
     if x!=y:
         labels=[", ".join(list(delta.elements())[:4]) or "∅" for delta in (x-y,y-x)]
         issues.append("工况、介质或指标归属需复核 "+" → ".join(labels))
-    elif old!=new:
-        for family in _CONTRASTS:
-            a,b=([name for name in side if name in family] for side in (old,new))
-            if a!=b:
-                issues.append("对立物理条件的对应关系有变化，请核对归属")
-                break
+    elif old!=new and opposition_flipped(old,new):
+        issues.append("对立物理条件的对应关系有变化，请核对归属")
 
 
 def compare_text(before,after):
@@ -576,8 +619,8 @@ def compare_text(before,after):
     if before==after:return {"issues":[],"warnings":[]}
     if not before.strip() or not after.strip():
         issues.append("整段新增或删除需转为内容审阅")
-    compressed=_source_compression(before,after)
-    if not compressed:_check_concepts(before,after,issues)
+    lexical=_source_compression(before,after)
+    _check_concepts(lexical,after,issues)
     before,after=range_spelling(before),range_spelling(after)
     left,right=(_anchors(s) for s in (before,after))
     for name in left:
@@ -595,29 +638,38 @@ def compare_text(before,after):
     _check_citations(before,after,issues,warnings)
     (view1,roles1),(view2,roles2)=(_causal_view(s) for s in (before,after))
     _check_roles(roles1,roles2,issues,warnings)
+    if lexical!=before:
+        view1=_causal_view(range_spelling(lexical))[0]
+    if any(_reversed_arguments(_claim_order(x),_claim_order(y))
+           for x,y in zip(_CLAUSE.split(view1),_CLAUSE.split(view2)) if x!=y):
+        issues.append("论断施受角色或作用方向反转")
     (old,a),(new,b)=(_semantics(s) for s in (view1,view2))
     if old["estimate"] and new["estimate"]:
         targets=lambda s:[_argument(m[1]) for m in _ESTIMATE.finditer(s)]
         if targets(before)!=targets(after):issues.append("高估或低估所指的物理量有变化")
     for key in old:
         if old[key]==new[key]:continue
-        if key=="source" and compressed:continue
-        x,y=Counter(old[key]),Counter(new[key])
-        # Losing a qualifier through stylistic compression is a material change.
-        # A change in mention count alone can reflect a removed repetition.
-        if key in ("negation","qualification","direction","scope","state","method","estimate") or (x-y and y-x):
+        if (Counter(old[key])!=Counter(new[key]) or key not in _OPPOSITES
+                or opposition_flipped(old[key],new[key],_OPPOSITES[key])):
             issues.append(_LABELS[key]+"有变化"+_term_change(_PATTERNS[key],before,after))
-        elif key=="mechanism" and ("cause" in x)!=("cause" in y):
-            issues.append("因果强度有变化")
-        else:
-            warnings.append("请核对"+_LABELS[key]+"，可能有省略或重复")
     if a!=b and Counter(a)==Counter(b):
         reason="科学量、趋势、工况与数值的相对次序改变，请核对归属"
-        reordered=any(old[k]!=new[k] for k in old)
-        multiple=sum(key=="number" for key,_ in a)>1
-        if reordered or multiple or any(key in {"case","relation"} for key,_ in a):
+        counts=Counter(key for key,_ in a)
+        # Do not conflate the movement of an independent modifier with
+        # moving a trend across its quantity, or a negation to a new target.
+        def scoped(events):
+            return [(key,value) for key,value in events if key in {"number","case","relation"}
+                    or key=="direction" and value in {"up","down","unchanged"}
+                    or key=="qualification" and value in {"minimum_bound","maximum_bound","approximation"}]
+        def negated(text):
+            return [tuple(re.findall(r"\w+",text[m.end():m.end()+64].casefold())[:2])
+                    for m in _PATTERNS["negation"].finditer(text)]
+        # Two distinct quantities can trade predicates even without digits.
+        reassigned=(old["physical"]!=new["physical"] and counts["direction"]
+                    and (counts["direction"]>1 or re.search(r"\b(?:but|while|whereas)\b|;",view1,re.I)))
+        if reassigned or any(counts[key]>1 for key in ("number","case","relation")):
             issues.append(reason)
-        else:
+        elif scoped(a)!=scoped(b) or counts["negation"] and negated(view1)!=negated(view2):
             warnings.append(reason)
     if not issues and not warnings and len(after)<len(before)*.6:
         warnings.append("文字大幅缩减，请核对是否遗漏研究条件")

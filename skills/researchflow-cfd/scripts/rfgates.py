@@ -121,7 +121,7 @@ _ID_KEYS={"probe":"测点","point":"测点","station":"测点","hole":"孔","mes
 def _scope_marks(s):
     """Index explicit identifiers and values only. Do not score lexical overlap."""
     if not re.search(r"\d",s):return {}
-    from rfnumbers import extract, _points
+    from rfnumbers import extract, _points, SPACE_DIM
     marks={}
     def identifier(m):
         label=m["label"].lower()
@@ -131,7 +131,9 @@ def _scope_marks(s):
         return " "
     remaining=_SCOPE_ID.sub(identifier,s.translate(_WIDTH))
     spans=[]
-    for (_,_,dimension,amount),value,unit in extract(remaining,locations=spans):
+    for m in SPACE_DIM.finditer(remaining):
+        marks[("id","dimension",m[0].upper())]=m[0]
+    for (_,_,dimension,amount),value,unit in extract(remaining,locations=spans,scope=True):
         marks[("value",dimension,amount)]=value+" "+unit
     # Keep the full units in e.g. m3/(m2·h); only standalone codes are IDs.
     pos=0
@@ -140,6 +142,21 @@ def _scope_marks(s):
         if pos==len(spans) or m.start()<spans[pos][0]:
             marks[("id","",m[0].replace("'","′"))]=m[0]
     return marks
+
+
+def _dimension_conflict(info,quotes,problem):
+    # The excerpt may focus on another metric, without naming the model.
+    # Only positive, contradictory declarations establish a dimensional clash.
+    from rfnumbers import SPACE_DIM
+    def dims(values):
+        return tuple(m[0].upper() for value in values for m in SPACE_DIM.finditer(value))
+    for field in info["checked"].keys() & info["claimed"].keys():
+        a,b=(dims([info[k][field]]) for k in ("checked","claimed"))
+        if a and b and a!=b:return True
+    for role,anchors in (("checked",[q for _,q in quotes]),("claimed",[problem])):
+        found=set(dims(anchors))
+        if found and set(dims(info[role].values()))-found:return True
+    return False
 
 
 def _scope_gaps(info,quotes,problem,stem):
@@ -152,6 +169,7 @@ def _scope_gaps(info,quotes,problem,stem):
             # A document identifier in the model field is provenance, not a probe.
             if field=="model" and value.strip()==stem:continue
             for key,raw in _scope_marks(value.strip()).items():
+                if key[:2]==("id","dimension"):continue  # checked separately
                 if key not in reference and (role=="checked" or key[:2] in families):
                     gaps.append(f"{role}.{field}={raw.strip()}")
     return gaps
@@ -265,6 +283,8 @@ def review(root,p):
             warnings.append(f"意见 {n} 的已录引文未直接出现断言中的指标词，请核原页或补充依据 "+"、".join(missing))
         if "validation" in f:
             changed=_validation(f["validation"])
+            if _dimension_conflict(f["validation"],used,f["problem"]):
+                issues.append(dict(record=n,problem="验证范围与引文或主张中的空间维度冲突"))
             scope_checks.append(dict(record=n,mismatched=changed))
             if changed:warnings.append(f"意见 {n} 的验证证据与主张范围不同，需复查 "+", ".join(changed))
             try:

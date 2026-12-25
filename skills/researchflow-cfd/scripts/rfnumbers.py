@@ -109,12 +109,21 @@ _BAD_GROUP=re.compile(rf"{_JOIN}[(（](?!{_OPERAND})(?:[^)）\n,;；。{_DOT}]|[
 _BROKEN=re.compile(rf"{_SPACE}*[{_SLASHES}·⋅∙*＊^](?!{_OPERAND})")
 _UNLISTED={"psi","cfm","kcal","Btu","Torr","barG","ppm","wt%","vol%","°F","kWh","NL","Nm3",
            "dB","dBA","dBC","PaG","PaA","barA","psig","psia","ppb","at%","mol%"}
-_RANGE=re.compile(rf"(?<![A-Za-z0-9_.,+\-−–—^])({NUM})([-–—])({NUM})(?![0-9.,+\-−–—])")
+_RANGE_BODY=rf"(?<![A-Za-z0-9_.,+\-−–—^])({NUM})([-–—])({NUM})"
+_RANGE=re.compile(_RANGE_BODY+r"(?![0-9.,+\-−–—])")
+_SCOPE_RANGE=re.compile(_RANGE_BODY+r"(?![0-9+\-−–—]|[.,]\d)")
 _AFTER_RANGE=re.compile(r"\s*[=+*/^−-]")
+
+
+# Spatial descriptors are identifiers. Do not consume unit compounds or
+# interpret decimal suffixes, powers and signed values as descriptors.
+SPACE_DIM=re.compile(r"(?<![\w.+−–—^/-])[123][Dd](?![\w⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻])"
+                     rf"(?!{_SPACE}*[{_SLASHES}·⋅∙*＊^])",re.ASCII)
 
 
 def unit_at(s,end):
     """Return source spelling and end offset, including an unknown compound's powers."""
+    if end and SPACE_DIM.match(s,end-1):return "",end
     if _PRODUCT.match(s,end):return "",end
     m=_FIRST.match(s,end)
     if not m:return "",end
@@ -148,11 +157,15 @@ def unit_at(s,end):
     return "",end
 
 
-def intervals(s):
-    """Only compact, unit-qualified ranges. Keep arithmetic, dates and citations intact."""
-    for m in _RANGE.finditer(s):
+def intervals(s,*,scope=False):
+    """Only scope anchors may also express compact, unsigned decimal ranges."""
+    for m in (_SCOPE_RANGE if scope else _RANGE).finditer(s):
         unit,end=unit_at(s,m.end())
-        if not unit or canonical_unit(unit) not in UNITS:continue
+        if unit:
+            if canonical_unit(unit) not in UNITS:continue
+        elif not (scope and all(re.fullmatch(r"\d+\.\d+",m[i]) for i in (1,3))
+                  and not re.match(r"[a-zA-Z_⁰¹²³⁴⁵⁶⁷⁸⁹]",s[end:end+1])):
+            continue
         if re.search(r"[=+*/^−-]\s*$",s[max(0,m.start()-12):m.start()]):continue
         if _AFTER_RANGE.match(s,end):continue
         yield m,unit
@@ -267,12 +280,18 @@ def _points(s):
         yield m
 
 
-def extract(s,unknown=None,*,spans=None,side=None,line=1,offset=0,locations=None):
+def extract(s,unknown=None,*,spans=None,side=None,line=1,offset=0,locations=None,scope=False):
     out=[]
     # Locate intervals before folding U+2212. Do not insert another unit into
     # the scan buffer: both endpoints refer to one span in the original text.
-    ranges={m.start():m for m,_ in intervals(s)}
+    ranges={m.start():m for m,_ in intervals(s,scope=scope)}
     point_ends={m.start(2):m.end() for m in _points(s)}
+    point_ends.update((m.start(),m.end()) for m in SPACE_DIM.finditer(s))
+    # Numeric suffixes inside an explicit assigned symbol belong to the
+    # binding key, not to independent measurement slots.
+    for name in ASSIGNED_SYMBOL.finditer(s):
+        for digit in re.finditer(r"\d+",name[1]):
+            point_ends[name.start(1)+digit.start()]=name.end(1)
     scan=s.translate(_NUMERIC_FOLD)
     pos=0
     while (m:=TOKEN.search(scan,pos)):
@@ -323,6 +342,11 @@ _PARALLEL=re.compile(r"([上下左右内外前后])、([上下左右内外前后
 _PAIR_IDS=re.compile(r"\b(schemes|cases|probes|meshes|grids|stations)\s+(\d+)\s+and\s+(\d+)\b",re.I)
 
 
+_LIMIT=re.compile(r"\b(?:below|above|under|over|at\s+(?:most|least)|"
+                  r"(?:no\s+)?(?:less|more|greater|lower|higher|smaller)\s+than)"
+                  r"\s*(?:(?:about|approximately|roughly)\s+)?$",re.I)
+
+
 def _pairing(s,terms,loc):
     """Bind explicit labels locally. A permutation requires a total one-to-one mapping."""
     ids=[]
@@ -367,13 +391,21 @@ def _pairing(s,terms,loc):
             keys[i]="metric:"+re.split("实测|模拟|测得",m[1])[-1]
         elif (m:=re.search(r"\b([A-Za-z]+\d+[′']*)(?![0-9′'])[^,，。]{0,32}$",lead)):
             keys[i]="point:"+m[1]
-    # A single explicit physical dimension remaining at a fixed position
-    # may accompany a complete set of assignments (no unlabeled permutation).
-    if keys.count(None)==1 and any(k and k.startswith("symbol:") for k in keys):
+    # A fixed edge must match by position AND full quantity signature on
+    # both sides. No second anonymous slot or duplicate label can qualify.
+    if keys.count(None)==1:
         i=keys.index(None)
         dim=terms[i][0][2]
-        if terms[i][2] and sum(t[0][2]==dim for t in terms)==1:
+        edge=(dim=="scalar" and i in (0,len(keys)-1) and len(keys)>=3
+              and all(k.startswith(("symbol:","point:")) for k in keys if k))
+        physical=(terms[i][2] and sum(t[0][2]==dim for t in terms)==1
+                  and any(k and k.startswith("symbol:") for k in keys))
+        if edge or physical:
             keys[i]=f"fixed:{i}:{dim}"
+            # A spelled-out bound may precede the scalar without a symbolic
+            # operator in term[0]. Never release a reversal of that bound.
+            if edge and (limit:=_LIMIT.search(s[:loc[i][0]])):
+                keys[i]+=":"+" ".join(limit[0].casefold().split())
     if len(terms)==2 and "分别" in s:
         pair=_PARALLEL.search(s)
         labels=_PAIR_LABEL.findall(s.partition("分别")[0])
@@ -426,14 +458,17 @@ def compare_text(a,b):
     warnings=[]; notes=[]
     for side,p in (("before",a),("after",b)):
         tokens=[];groups=[];flags=Counter();spans=[]
-        labels=[];paired=[]
+        clauses=[];paired=[]
         text=doc_text(p,warnings=warnings,side=side,notes=notes)
         for n,para in enumerate(text.splitlines(),1):
-            labels.extend(mentions(para,n))
             offset=0
             for part in re.split(r'[;；。]|\.(?=\s+[A-Z])',para):
                 loc=[]
                 terms=extract(part,unknown,spans=spans,side=side,line=n,offset=offset,locations=loc)
+                if part.strip():
+                    labels=[(label,n,start+offset,end+offset,raw)
+                            for label,_,start,end,raw in mentions(part,n)]
+                    clauses.append((labels,len(terms)))
                 offset+=len(part)+1
                 if terms or _POINT.search(part):
                     # In a two-item list a single '=' qualifies both entries.
@@ -449,7 +484,7 @@ def compare_text(a,b):
                 for j,rule in enumerate(WORDS):
                     flags[j]+=len(re.findall(rule,part,re.I|re.ASCII))
         unknown_units.extend(span for token,span in zip(tokens,spans) if token[2] not in UNITS)
-        contexts.append(labels)
+        contexts.append(clauses)
         bindings.append(paired)
         lines.append((tokens,groups,flags,spans,text))
     before,after=lines
@@ -485,7 +520,19 @@ def compare_text(a,b):
     flag_names=("增加","减少","频率","振幅","实验","模拟","因果","不确定性","持续或未消除","否定")
     changed=[name for j,name in enumerate(flag_names) if before[2][j]!=after[2][j]]
     if changed:warnings.append("方向、物理量、否定或因果措辞出现变化（"+"、".join(changed)+"）")
-    shifts=differences(*contexts)
+    if [m[0].upper() for m in SPACE_DIM.finditer(before[4])]!=[m[0].upper() for m in SPACE_DIM.finditer(after[4])]:
+        issues.append("空间维度标识或顺序改变")
+    # Compare labels locally. A sentence elsewhere must not supply a
+    # missing concept or turn an independent adjunct into a second reading.
+    shifts=[]
+    if len(contexts[0])==len(contexts[1]):
+        for (a1,n1),(b1,n2) in zip(*contexts):
+            shifts.extend(differences(a1,b1,ambiguous=max(n1,n2)>1))
+            if len(shifts)>=16:
+                shifts=shifts[:16]
+                break
+    else:
+        shifts=differences(*([x for labels,_ in clauses for x in labels] for clauses in contexts))
     if shifts:warnings.append("工况、物理量、介质或变化含义不同，请按原句核对指标归属")
     numeric="compared"
     if not x and not y:

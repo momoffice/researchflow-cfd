@@ -1,12 +1,26 @@
 """Conservative screen of ordered CFD labels. No free-text inference of equivalence."""
 import re
+from collections import Counter
 from itertools import zip_longest
 
 # Shared triggers for local arithmetic roles and the direction screen.
-UP=r"(?:\b(?:increas(?:e[ds]?|ing)|ris(?:e[sn]?|ing)|rose|grew|grow[sn]?|higher)\b|增大|升高|增加|上升|提高|提升|增幅|升至|升到)"
-DOWN=r"(?:\b(?:decreas(?:e[ds]?|ing)|reduc(?:e[ds]?|ing)|fell|fallen|dropped|declin(?:e[ds]?|ing)|lower)\b|降低|减小|减少|下降|下跌|降幅|降至|降到|减至|减到)"
+_RAISE=r"(?:increas(?:e[ds]?|ing)|rais(?:e[ds]?|ing))"
+_REDUCE=r"(?:decreas(?:e[ds]?|ing)|reduc(?:e[ds]?|ing)|lower(?:s|ed|ing)?)"
+UP=rf"(?:\b(?:{_RAISE}|ris(?:e[sn]?|ing)|rose|grew|grow[sn]?|higher)\b|增大|升高|增加|上升|提高|提升|增幅|升至|升到)"
+DOWN=rf"(?:\b(?:{_REDUCE}|fell|fallen|dropped|declin(?:e[ds]?|ing))\b|降低|减小|减少|下降|下跌|降幅|降至|降到|减至|减到)"
 _NEAR=r"\s*(?:(?:约为?|近|大约|原值的|基准值的|about\b|approximately\b|nearly\b|roughly\b)\s*){0,3}(?=[\d.±+−-])"
 _MOTION=r"(?=\s+(?:(?:and|or)\s+(?:roll|pitch|yaw)(?:ing)?\s+)?(?:motions?|angles?|oscillations?|amplitudes?|yaw|heave|degrees?|\d+(?:\.\d+)?\s*(?:°|%|deg\b)))"
+
+# Keep the object in a lookahead so a second label inside it (e.g. a
+# pressure type) is still visible. Do not step over clauses or from/to spans.
+_STOP=rf"(?:{UP}|{DOWN}|\b(?:from|to|by|than|and|or|but|while|whereas|when|if|which|that|who|because|as|then|is|are|was|were|be|been|has|had|have|can|could|would|will|did|does|changed?|set|reached|remained)\b)"
+_OBJECT=rf"(?:[ \t]+(?!{_STOP})[a-z][a-z0-9_-]*){{1,7}}"
+
+
+def _role(zh,direction,transitive,prep):
+    return (rf"(?:{zh}|{direction}\s+{prep}\b){_NEAR}"
+            rf"|\b{transitive}\b(?={_OBJECT}[ \t]+{prep}\b{_NEAR})")
+
 
 # Names group only local synonyms. Preserve the order and offsets of multiple
 # mentions, including two quantities swapped without a change of numbers.
@@ -74,10 +88,10 @@ _LABELS = {
     "分开":r"分别作用|\bseparately\b",
     "实验":r"实验|实测|\b(?:experimental|measured)\b",
     "模拟":r"模拟|仿真|\b(?:simulated|simulation)\b",
-    "下降终值":rf"(?:(?:降(?:低)?|减小?|减少|下[降跌])(?:至|到)|{DOWN}\s+to\b){_NEAR}",
-    "上升终值":rf"(?:(?:增(?:加|大)?|升高?|上升|提[升高])(?:至|到)|{UP}\s+to\b){_NEAR}",
-    "下降幅度":rf"(?:(?:降低|减小|减少|下[降跌])了?|降幅为?|{DOWN}\s+by\b){_NEAR}",
-    "上升幅度":rf"(?:(?:增加|增大|升高|上升|提[升高])了?|增幅为?|{UP}\s+by\b){_NEAR}",
+    "下降终值":_role(r"(?:降(?:低)?|减小?|减少|下[降跌])(?:至|到)",DOWN,_REDUCE,"to"),
+    "上升终值":_role(r"(?:增(?:加|大)?|升高?|上升|提[升高])(?:至|到)",UP,_RAISE,"to"),
+    "下降幅度":_role(r"(?:降低|减小|减少|下[降跌])了?|降幅为?",DOWN,_REDUCE,"by"),
+    "上升幅度":_role(r"(?:增加|增大|升高|上升|提[升高])了?|增幅为?",UP,_RAISE,"by"),
     "基准占比":r"(?:为|是)[^，,。；;、\d]{0,16}(?:基准|原值)的(?=\s*[\d.])|(?<=%)\s*of\b",
     "相对超出":r"(?<=%)\s*above\b",
     "相对不足":r"(?<=%)\s*below\b",
@@ -99,8 +113,34 @@ def mentions(line,number):
         yield (_NAMES[int(m.lastgroup[1:])], number, m.start(), m.end(), m[0])
 
 
-def differences(left,right,limit=16):
+_CONTRASTS=(
+    {"总压","静压","动压"},{"表压","绝压"},{"轴频","叶频","导叶频率"},
+    {"静止系","旋转系"},{"稳态","瞬态"},{"时均","瞬时"},{"气相","液相"},
+    {"水","甘油","空气"},{"上表面","下表面"},{"实验","模拟"},
+    {"绝热","等温"},{"单级","两级"},{"干基","湿基"},{"贫燃","富燃"},
+    {"体积比","体积占比","质量比","质量占比","摩尔比","摩尔占比","流量比","流量占比"},
+    {"质量流量","体积流量"},{"全塔压降","单位湿填料压降","填料压降"},
+    {"峰值","最小","平均"},
+    {"下降终值","上升终值","下降幅度","上升幅度"},{"基准占比","相对超出","相对不足"},
+    {"界内","界外"},{"共同值","差值"},{"全称","部分"},{"联合","分开"},
+    {"自上而下","自下而上"},{"前后顺序","后前顺序"},
+)
+
+
+def opposition_flipped(old,new,families=_CONTRASTS):
+    """For equal label multisets, test relative order only within each family."""
+    for family in families:
+        if [v for v in old if v in family]!=[v for v in new if v in family]:
+            return True
+    return False
+
+
+def differences(left,right,limit=16,*,ambiguous=True):
     """Return diagnostic examples, never infer a numeric binding from proximity."""
+    if not ambiguous:
+        old,new=([item[0] for item in side] for side in (left,right))
+        if old==new or (Counter(old)==Counter(new) and not opposition_flipped(old,new)):
+            return []
     def location(x):
         if x is not None:
             return dict(label=x[0],line=x[1],start=x[2],end=x[3],raw=x[4])
