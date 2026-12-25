@@ -220,6 +220,20 @@ class F2(Local):
                 text="1 ㎝; 3 ℃ and 5 "+unit
                 src=self.put("a.txt",text)
                 result=self.invoke("diff",src.name,src.name)
+                if unit == "kJ/(K·kg)":
+                    self.assertEqual(result["status"],"ok")
+                    self.assertEqual(result["unknown_units"],[])
+                    dst=self.put("b.txt",text.replace(unit,"kJ/(kg·K)"))
+                    self.assertEqual(self.invoke("diff",src.name,dst.name)["status"],"ok")
+                    dst=self.put("b.txt",text.replace(unit,"W"))
+                    self.assertEqual(self.invoke("diff",src.name,dst.name)["status"],"blocked")
+                    header="case,metric,value,unit\nA,q,"
+                    csv=self.put("a.csv",header+"5,"+unit)
+                    for rhs,expected in [("5000,J/(kg·K)","ok"),("5,J/(kg·K)","blocked")]:
+                        alt=self.put("b.csv",header+rhs)
+                        self.assertEqual(self.invoke("diff",csv.name,alt.name)["status"],expected)
+                    self.check_edit(text,text.replace(unit,"W"),"reject")
+                    continue
                 self.assertEqual(result["status"],"review")
                 self.assertEqual([p["raw"] for p in result["unknown_units"]],[unit,unit])
                 for p in result["unknown_units"]:
@@ -343,6 +357,11 @@ def make_f2(old,new,diff,mode):
         screen=self.invoke("diff",a.name,b.name)
         with self.subTest(action="diff"):
             self.assertEqual(screen["status"],diff)
+            if screen["tokens"] == [0, 0]:
+                self.assertEqual(screen["numeric_comparison"], "no_numbers_in_either_side")
+                self.assertNotIn("一侧无可比较的数字", screen["warnings"])
+                if diff == "review":
+                    self.assertTrue(screen["warnings"])
         with self.subTest(action="word and polish"):
             self.check_edit(old,new,mode)
         if mode!="allow":
@@ -368,7 +387,7 @@ for tag,old,new,diff,mode in [
     ("W2","A first‑order scheme was used.","A second‑order scheme was used.","review","reject"),
     ("W3","The flow was two‑phase.","The flow was three‑phase.","review","reject"),
     ("W4","A first-order scheme was used.","A second-order scheme was used.","review","reject"),
-    ("W5","The results shows improvement.","The results show improvement.","review","allow"),
+    ("W5","The results shows improvement.","The results show improvement.","ok","allow"),
     ("W6","A first‑order scheme [1].","A second‑order scheme [1].","ok","reject"),
     ("W7","The flow was two-phase.","The flow was three-phase.","review","reject"),
     ("C0","Rapid mixing occurred in Vessel B. Heating took longer [1].",

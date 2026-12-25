@@ -9,8 +9,8 @@ from itertools import zip_longest
 import re
 from unicodedata import category
 
-from rfcontext import differences, mentions
-from rfnumbers import SOURCE_NUMBER, range_spelling, unit_at, unit_change
+from rfcontext import mentions
+from rfnumbers import SOURCE_NUMBER, range_spelling, unit_at, unit_change, ASSIGNED_SYMBOL
 
 # Deliberately compare surface values, not dimensionally converted quantities.
 # Preserve the precision of a number even when the underlying value is unchanged.
@@ -68,6 +68,8 @@ _TO = (r"caus(?:e[ds]?|ing)|lead(?:s|ing)? to|led to|result(?:ed|ing)? in|"
        r"damp(?:s|ed|ing)?|enhanc(?:e[ds]?|ing)|"
        r"attribut(?:e[ds]?|ing)(?=\s+(?!to\b)[^;.!?]+\bto\b)")
 _CAUSE=re.compile(rf"\b(?:(?P<reverse>{_FROM})|{_TO})\b",re.I)
+_INSTRUMENT=re.compile(r"\bby\s+(?:means|way)\s+of\b",re.I)
+_AUXILIARY=re.compile(r"\b(?:is|are|was|were|be|been|being)\s+(?:[a-z]+ly\s+)?$",re.I)
 _TAIL=re.compile(r"\s+(?:in|at|on|under|during|within|across|through|for|from|to|into|using|with|after|before)\b",re.I)
 _PASSIVE=re.compile(r"(.+?)\s+(is|are|was|were|be|been|being)\s+"
                     r"((?:[a-z]+ly\s+)?)([a-z]+ed|found|shown|known|driven|seen|given|taken|built|kept)"
@@ -79,7 +81,9 @@ _ATTRIBUTOR=re.compile(r"\s+by\s+((?:the\s+)?(?:authors?|researchers?|investigat
 _LOCATION = re.compile(r"\bresults(?=\s+in\s+(?:fig(?:ure)?s?|tab(?:le)?s?|sec(?:tion)?s?|"
                        r"eq(?:uation)?s?|appendix|case|run)\.?\s+[\[(]?(?:S?\d+|[A-Z]\b))",re.I)
 _CLAUSE=re.compile(r";|[。！？!?]|\.(?=\s+[A-Z]|$)|,\s+(?=(?:but|and|while|whereas|however)\b)")
-_HY=r"[-‐‑‒–—－]"
+# Some typesetters use a minus between letters in compound terms. Never
+# substitute it globally: the original symbol and numeric sign remain anchored.
+_HY=r"(?:[-‐‑‒–—－]|(?<=[A-Za-z])−(?=[A-Za-z]))"
 _LINK=rf"(?:{_HY}| )"
 _QUANTITY_WORD=re.compile(
     r"\b(zero|one|two|three|four|five|six|seven|eight|nine|ten|"
@@ -111,6 +115,7 @@ def _attributed_to(text):
 
 def _voice(text):
     """Put simple passive clauses in agent, predicate, patient, adjunct order."""
+    text=_INSTRUMENT.sub("using",text)
     attribution=_ATTRIBUTION.fullmatch(text)
     if attribution:
         actor,effect,cause=attribution.groups()
@@ -132,10 +137,18 @@ def _voice(text):
 def _causal_view(s):
     """Compare canonical agent → effect order only inside single-predicate clauses."""
     roles=[]; parts=[]
+    s=_INSTRUMENT.sub("using",s)
     for clause in _CLAUSE.split(_LOCATION.sub("findings",_CITE.sub("",s))):
         clause=clause.strip()
         hits=[]
         for hit in _CAUSE.finditer(clause):
+            # A passive participle without a by-agent has no explicit cause.
+            # Keep the predicate in the lexical screen, but never use an
+            # auxiliary such as "were" as its agent.
+            if (not hit["reverse"] and hit[0].lower().endswith(("ed","driven"))
+                    and _AUXILIARY.search(clause[:hit.start()])
+                    and not re.match(r"\s+by\b",clause[hit.end():],re.I)):
+                continue
             # Standalone participles such as "the enhanced model" are not
             # active predicates. Keep them in the text for lexical checks.
             if not hit["reverse"] and re.match(r"(?:govern|dominat|suppress|damp|enhanc)",hit[0],re.I) and (
@@ -237,6 +250,14 @@ _GROUPS = {
         "transient":rf"(?:un|non){_LINK}?steady|transient|time{_LINK}dependent|non{_LINK}?stationary",
         "compressible":r"compressible","incompressible":rf"(?:in|non){_LINK}?compressible",
         "viscous":r"viscous","inviscid":r"inviscid",
+        "irrotational":rf"ir{_HY}?rotational","rotational":r"rotational",
+        "immiscible":rf"im{_HY}?miscible","miscible":r"miscible",
+        "impermeable":rf"im{_HY}?permeable","permeable":r"permeable",
+        "viscoelastic":rf"visco{_HY}?elastic",
+        "thinning":rf"shear{_LINK}thinning","thickening":rf"shear{_LINK}thickening",
+        "compliant":r"compliant","rigid":r"rigid",
+        "lean":r"lean","rich":r"rich",
+        "noncavitating":rf"non{_LINK}?cavitating","cavitating":r"cavitating",
         "nonisothermal":rf"non{_LINK}?isothermal","isothermal":r"isothermal",
         "nonadiabatic":rf"(?:non|un){_LINK}?adiabatic|diabatic","adiabatic":r"adiabatic",
         "nonlaminar":rf"non{_LINK}?laminar","laminar":r"laminar",
@@ -446,7 +467,8 @@ def _term_change(pattern,before,after):
     return ""
 
 
-_NON_STEM=re.compile(rf"\b(?:(?!nonetheless\b)non{_HY}?([a-z]{{3,}})|[a-z]{{3,}})\b",re.I)
+_STEM=r"(?:[a-z]{3,}|(?-i:[A-Z]{2}))"
+_NON_STEM=re.compile(rf"\b(?:(?!nonetheless\b)non{_HY}?({_STEM})|{_STEM})\b",re.I)
 
 
 def _non_terms(s):
@@ -459,6 +481,21 @@ def _non_terms(s):
     return [(stem,bool(m[1])) for m in words if (stem:=(m[1] or m[0]).casefold()) in stems]
 
 
+_BASES = (
+    (r"\bpressures?\b",r"\b(?:total|stagnation|static|dynamic|gauge|gage|absolute)\b"),
+    (r"\b(?:frames?|coordinate systems?)\b",
+     r"\b(?:stationary|fixed|static|rotating|moving|inertial|non[- ]?inertial)\b"),
+    (r"\bfrequenc(?:y|ies)\b",r"\b(?:rotor|stator|blade|vane|shaft|rotational|rotation)\b"),
+)
+
+
+def _basis_terms(s):
+    # Include predicative forms ("pressure is absolute") and paired definitions.
+    clauses=[part.lower() for part in _CLAUSE.split(s)]
+    return [[term for clause in clauses if re.search(subject,clause)
+             for term in re.findall(modifiers,clause)] for subject,modifiers in _BASES]
+
+
 def _anchors(s):
     # Punctuation-only English editing should preserve the scientific symbols.
     return {
@@ -469,6 +506,9 @@ def _anchors(s):
         "隐藏格式、控制符或换行标记":[(c,s[max(i-1,0):i],s[i+1:i+2]) for i,c in enumerate(s)
                               if category(c) in {"Cc","Cf","Cs","Zl","Zp"}],
         "工况、测点或算例编号":_CASE.findall(s),
+        "赋值符号与量值的对应顺序":ASSIGNED_SYMBOL.findall(s),
+        "字母数字标识与撇号":re.findall(r"(?<![A-Za-z_])[A-Za-z]+[0-9]+[′']*(?![A-Za-z0-9_])",s),
+        "压力、参考系或频率基准":_basis_terms(s),
         "否定前缀修饰的专业术语":_non_terms(s),
         "起止值、变化量或终值的表达":_PHASE.findall(s.lower()),
     }
@@ -488,6 +528,45 @@ def _semantics(s):
     return groups,[(key,t) for _,key,t in sorted(events)]
 
 
+_SOURCE_MODIFIER=re.compile(
+    r"\b(?:the|this|these|that|those)\s+(?P<adj>simulated|predicted|measured|experimental|"
+    r"numerical|computational|theoretical|analytical)\s+(?=[a-z])",re.I)
+
+
+def _source_compression(before,after):
+    """Permit only removal of a redundant adjective under the same source."""
+    if len(after)>=len(before):return False
+    for m in _SOURCE_MODIFIER.finditer(before):
+        if before[:m.start("adj")]+before[m.end():]!=after:continue
+        prefix=_CLAUSE.split(before[:m.start()])[-1]
+        suffix=_CLAUSE.split(before[m.end():],maxsplit=1)[0]
+        group=_PATTERNS["source"]
+        origin=group.fullmatch(m["adj"]).lastgroup
+        return ({hit.lastgroup for hit in group.finditer(prefix)}=={origin}
+                and all(hit.lastgroup==origin for hit in group.finditer(suffix)))
+    return False
+
+
+# Keep the assignment of opposed definitions even when both occur in the
+# same paragraph. Independent conditions can move without changing concepts.
+_CONTRASTS=({"总压","静压","动压"},{"表压","绝压"},{"轴频","叶频","导叶频率"},
+            {"静止系","旋转系"},{"气相","液相"},{"水","甘油","空气"})
+
+
+def _check_concepts(before,after,issues):
+    old,new=([item[0] for item in mentions(s,1)] for s in (before,after))
+    x,y=Counter(old),Counter(new)
+    if x!=y:
+        labels=[", ".join(list(delta.elements())[:4]) or "∅" for delta in (x-y,y-x)]
+        issues.append("工况、介质或指标归属需复核 "+" → ".join(labels))
+    elif old!=new:
+        for family in _CONTRASTS:
+            a,b=([name for name in side if name in family] for side in (old,new))
+            if a!=b:
+                issues.append("对立物理条件的对应关系有变化，请核对归属")
+                break
+
+
 def compare_text(before,after):
     """Flag edit risks only. Never authorize an edit or claim semantic identity."""
     if not isinstance(before,str) or not isinstance(after,str):
@@ -497,11 +576,8 @@ def compare_text(before,after):
     if before==after:return {"issues":[],"warnings":[]}
     if not before.strip() or not after.strip():
         issues.append("整段新增或删除需转为内容审阅")
-    changes=differences(mentions(before,1),mentions(after,1),limit=1)
-    if changes:
-        first=changes[0]
-        labels=[(first[x] or {}).get("raw","∅") for x in ("before","after")]
-        issues.append("工况、介质或指标归属需复核 "+" → ".join(labels))
+    compressed=_source_compression(before,after)
+    if not compressed:_check_concepts(before,after,issues)
     before,after=range_spelling(before),range_spelling(after)
     left,right=(_anchors(s) for s in (before,after))
     for name in left:
@@ -525,6 +601,7 @@ def compare_text(before,after):
         if targets(before)!=targets(after):issues.append("高估或低估所指的物理量有变化")
     for key in old:
         if old[key]==new[key]:continue
+        if key=="source" and compressed:continue
         x,y=Counter(old[key]),Counter(new[key])
         # Losing a qualifier through stylistic compression is a material change.
         # A change in mention count alone can reflect a removed repetition.

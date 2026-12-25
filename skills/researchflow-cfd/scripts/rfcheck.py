@@ -24,7 +24,7 @@ def run(args):
         return execute(root,paths,args)
     if args.action=="design":
         from rfdesign import design
-        return design(paths[0],args.response,args.levels)
+        return design(paths[0],args.response,args.levels,ignore=args.ignore,vacant=args.vacant)
     if args.action=="refs":
         from rfrefs import audit
         return audit(paths)
@@ -61,7 +61,9 @@ def parse_args():
         sub.add_argument("--root",required=True,type=Path)
         sub.add_argument("file",nargs=n,help="相对于项目根目录的文件名")
         if name=="design":
-            sub.add_argument("--response",required=True,help="响应列名，其他非标识列作为因子")
+            sub.add_argument("--response",required=True,help="本次分析的响应列")
+            sub.add_argument("--ignore",action="append",help="排除其余响应等非因子列，逗号分隔")
+            sub.add_argument("--vacant",action="append",help="指定有水平编码的误差空列，逗号分隔")
             sub.add_argument("--levels",type=int,required=True,help="各因子应有的共同水平数")
         if name=="figure":sub.add_argument("--purpose",required=True,choices=["exercise","research"])
     for mode,description in (("word","核对 DOCX 结构、公式、引文，或对照两份文稿"),

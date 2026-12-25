@@ -1,22 +1,22 @@
-# ResearchFlow CFD · 1.2.0
+# ResearchFlow CFD · 1.2.1-rc1
 
-**正式版　证据定位与正交试验**
+**候选版　单位、幂次与量值归属**
 
 这是一个历史快照。用于实际研究时，请先查看[当前正式版](https://github.com/momoffice/researchflow-cfd/releases/latest)和[已知边界](https://github.com/momoffice/researchflow-cfd/blob/main/docs/verification.md)。
 
 ## 本版能做什么
 
-增加正交表编号、水平组合与极差复核，并强化工况与物理量的语境对照。
+补充 SI 词头、独立幂次和乘积幂的识别，检查测点和数值是否仍成对。
 
-可按指定页核对 PDF 文字层引文，比较验证覆盖的范围和论文声明的范围。
+增加 Word 段落风险计数、审稿锚点摘要，以及正交表多响应列和误差空列的显式处理。
 
 ## 后续变化
 
-1.2.1 主线从本版出发，补足单位、幂次、量值归属和润色拒写边界。旁支 validation.1 单列。
+rc2 改进固定边界条件、同源去重、维度标签和变化量语法。
 
 ## 查看与运行
 
-[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.0/researchflow-cfd-1.2.0.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.0) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
+[下载本版运行包](https://github.com/momoffice/researchflow-cfd/releases/download/v1.2.1-rc1/researchflow-cfd-1.2.1-rc1.zip) · [版本说明](https://github.com/momoffice/researchflow-cfd/releases/tag/v1.2.1-rc1) · [完整演进路线](https://github.com/momoffice/researchflow-cfd/blob/main/CHANGELOG.md)
 
 在本标签源码根目录用 Python 3.11+ 执行下列命令。
 

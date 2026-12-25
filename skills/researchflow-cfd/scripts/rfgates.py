@@ -101,18 +101,69 @@ def _validation(info):
     fields(info,{"evidence_kind","claim_kind","checked","claimed"})
     require(all(isinstance(info[k],dict) for k in ("checked","claimed")),"验证范围须为对象")
     changed=[]
-    if text(info["evidence_kind"])!=text(info["claim_kind"]):
+    if text(info["evidence_kind"]).strip()!=text(info["claim_kind"]).strip():
         changed.append("kind")
     a,b=info["checked"],info["claimed"]
     for side in (a,b):
         fields(side,{"model","metric"},{"phase","point","window","condition"})
         for v in side.values():text(v)
-    changed.extend(k for k in sorted(a.keys()|b.keys()) if a.get(k)!=b.get(k))
+    changed.extend(k for k in sorted(a.keys()|b.keys()) if a.get(k,"").strip()!=b.get(k,"").strip())
     return changed
 
 
-_ASSERTION=re.compile(r"(?<![未无不])(?<!不能)(?<!无法)(?<!尚未)(?<!不足以)(?:证实|证明|表明|显示)"
+_SCOPE_ID=re.compile(r"(?P<label>测点|孔|网格|工况|方案|\b(?:probe|station|point|hole|mesh|grid|case|run))"
+                     r"\s*(?:(?:number|no\.?|#|编号)\s*)?"
+                     r"(?P<number>\d+[′']*)(?!\w|\.\d)",re.I|re.A)
+_ID_KEYS={"probe":"测点","point":"测点","station":"测点","hole":"孔","mesh":"网格",
+          "grid":"网格","case":"工况","run":"工况"}
+
+
+def _scope_marks(s):
+    """Index explicit identifiers and values only. Do not score lexical overlap."""
+    if not re.search(r"\d",s):return {}
+    from rfnumbers import extract, _points
+    marks={}
+    def identifier(m):
+        label=m["label"].lower()
+        family=_ID_KEYS.get(label,label)
+        number=m["number"].replace("'","′")
+        marks[("id",family,number)]=m[0]
+        return " "
+    remaining=_SCOPE_ID.sub(identifier,s.translate(_WIDTH))
+    spans=[]
+    for (_,_,dimension,amount),value,unit in extract(remaining,locations=spans):
+        marks[("value",dimension,amount)]=value+" "+unit
+    # Keep the full units in e.g. m3/(m2·h); only standalone codes are IDs.
+    pos=0
+    for m in _points(remaining):
+        while pos<len(spans) and spans[pos][1]<=m.start():pos+=1
+        if pos==len(spans) or m.start()<spans[pos][0]:
+            marks[("id","",m[0].replace("'","′"))]=m[0]
+    return marks
+
+
+def _scope_gaps(info,quotes,problem,stem):
+    cited={key for _,q in quotes for key in _scope_marks(q)}
+    asserted=_scope_marks(problem)
+    families={k[:2] for k in asserted}
+    gaps=[]
+    for role,reference in [("checked",cited),("claimed",asserted)]:
+        for field,value in info[role].items():
+            # A document identifier in the model field is provenance, not a probe.
+            if field=="model" and value.strip()==stem:continue
+            for key,raw in _scope_marks(value.strip()).items():
+                if key not in reference and (role=="checked" or key[:2] in families):
+                    gaps.append(f"{role}.{field}={raw.strip()}")
+    return gaps
+
+
+_ASSERTION=re.compile(r"证实|证明|表明|显示"
                       r"|\b(?:proves?|proved|demonstrates?|demonstrated|confirms?|confirmed)\b",re.A|re.I)
+_ASSERT_CLAUSE=re.compile(r"[。；！？;，\n]|,(?!\d)|(?<!\bFig)(?<!\bNo)[.!?](?:\s|$)"
+                          r"|\b(?:but|however|whereas|yet)\b|但是?|然而|却",re.I|re.A)
+_DENIAL=re.compile(r"\b(?:neither|nor|none|nothing|no(?![.‐‑-])|not(?!\s+only\b)|never|cannot)\b|n['’]t\b"
+                   r"|(?:未能?|无法|不能|没有|并非|不足以|无|不)(?:直接|充分|完全|有效|明确|足以|能够|能|可以|得到|据此|证据)*\s*$",
+                   re.I|re.A)
 _ENDPOINT=re.compile(r"传质效率|传热系数|传质系数|换热效率|混合时间|混合效率|持液率|压降|"
                      r"体积占比|质量分数|摩尔分数|峰值浓度|出口速度|不均匀度|转化率|"
                      r"\b(?:pressure drop|mixing time|mass transfer efficiency|heat transfer coefficient|"
@@ -124,10 +175,20 @@ def _unquoted_endpoints(problem,quotes):
     # Missing literal words are not proof of a false statement.
     cited=["".join(q.split()).casefold() for _,q in quotes]
     missing=set()
-    for clause in re.split(r"[。；！？;\n]|[.!?](?:\s|$)",problem):
-        match=_ASSERTION.search(clause)
-        if match:
-            for target in _ENDPOINT.findall(clause[match.end():]):
+    for clause in _ASSERT_CLAUSE.split(problem):
+        assertions=list(_ASSERTION.finditer(clause))
+        for i,match in enumerate(assertions):
+            start=assertions[i-1].end() if i else 0
+            if _DENIAL.search(clause[start:match.start()]):continue
+            stop=assertions[i+1].start() if i+1<len(assertions) else len(clause)
+            tail=clause[match.end():stop]
+            targets=_ENDPOINT.findall(tail)
+            # In a simple Chinese trend claim, check the explicit subject even
+            # when the metric has no dedicated entry in the English/CJK lexicon.
+            if not targets:
+                subject=re.match(r"\s*(?:了)?([\u4e00-\u9fffA-Za-z]{2,48}?)(?:提高|增加|降低|减少|上升|下降|翻倍)",tail)
+                if subject:targets=re.split(r"[与和及]",subject[1])
+            for target in targets:
                 if not any("".join(target.split()).casefold() in q for q in cited):
                     missing.add(target)
     return sorted(missing)
@@ -152,6 +213,7 @@ def review(root,p):
     lines,unit=_review_lines(document,findings)
     issues=[]; seen=set(); areas=set()
     anchors=[]; warnings=[]; scope_checks=[]; layout_pages={}
+    summary=dict(total=0,exact=0,layout_candidate=0,mismatch=0,no_text=0)
     def anchor(item,n,primary=False):
         poskey="page" if "page" in item else "line"
         require(("line" in item)!=("page" in item),"每个定位只能给出一处行号或页码")
@@ -180,6 +242,10 @@ def review(root,p):
             warnings.append(f"意见 {n} 的第 {line} 处引文出现多次，请扩展定位")
         if unit=="pdf_page" and re.search(r"[\uE000-\uF8FF\uFFFD]",source):
             warnings.append(f"意见 {n} 的第 {line} 页有异常字形，表格与数值需核图")
+        outcome=("exact" if ok else "layout_candidate" if row.get("layout_candidate")
+                 else "mismatch" if source.strip() else "no_text")
+        summary["total"]+=1
+        summary[outcome]+=1
         anchors.append(dict(row,matched=ok))
         return line,quote
     for n,f in enumerate(findings,1):
@@ -201,6 +267,13 @@ def review(root,p):
             changed=_validation(f["validation"])
             scope_checks.append(dict(record=n,mismatched=changed))
             if changed:warnings.append(f"意见 {n} 的验证证据与主张范围不同，需复查 "+", ".join(changed))
+            try:
+                gaps=_scope_gaps(f["validation"],used,f["problem"],document.stem)
+            except (ArithmeticError,ValueError):
+                warnings.append(f"意见 {n} 的范围量值超出支持格式，需人工核对")
+            else:
+                if gaps:
+                    warnings.append(f"意见 {n} 的编号或量值未与引文或问题句对应，请核对 "+"、".join(gaps))
         area=text(f["area"])
         require(area in ("methods","contribution","communication"),"不支持的审查方向")
         areas.add(area)
@@ -213,7 +286,7 @@ def review(root,p):
         if key in seen:issues.append({"record":n,"problem":"重复意见"})
         seen.add(key)
     return report("review_declared_scope" if scope_checks else "review_anchors_only",
-                  issues,list(dict.fromkeys(warnings)),findings=len(findings),anchors=anchors,
+                  issues,list(dict.fromkeys(warnings)),findings=len(findings),anchors=anchors,anchor_summary=summary,
                   document_sha256=data["document"]["sha256"],validation_checks=scope_checks,
                   claim_support="not_assessed",visual_check="not_performed",
                   areas=sorted(areas),editorial_decision="not_assessed")

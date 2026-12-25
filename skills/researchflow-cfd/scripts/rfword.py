@@ -122,7 +122,7 @@ def recommendations(doc):
             except ValueError as exc:restriction=str(exc)
             entries.append(dict(paragraph=i,**edit,manual_reason=restriction))
     return report("english_suggestions",doc.errors,doc.no_write+doc.notes,source_sha256=doc.sha,
-                  suggestions=entries,auto_applied=False,coverage="limited_patterns")
+                  suggestions=entries,auto_applied=False,coverage="limited_patterns",paragraph_risk_count=0)
 
 
 def validate_phrase(raw):
@@ -231,8 +231,10 @@ def execute(root,paths,args):
     plan=json_file(regular_file(root,args.plan))
     proposed=compose(doc,plan)
     result=compare_docs(doc,proposed)
-    result.update(scope="english_plan",requested_edits=plan["edits"],written=False)
-    risky=any(x["warnings"] for x in result["changed_paragraphs"])
+    paragraphs=result["changed_paragraphs"]
+    result.update(scope="english_plan",requested_edits=plan["edits"],written=False,
+                  paragraph_risk_count=sum(bool(x["issues"] or x["warnings"]) for x in paragraphs))
+    risky=any(x["warnings"] for x in paragraphs)
     if risky:
         result["issues"].append("检测到语义风险，保留对照供人工审阅")
         result["status"]="blocked"
