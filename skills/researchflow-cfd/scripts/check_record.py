@@ -9,7 +9,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import stat
 import sys
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 STATUSES = {"observed", "computed", "external", "inference", "pending", "unrun"}
 ROLES = {"input", "method", "output"}
@@ -63,11 +63,20 @@ def regular_file(root: Path, relative: str) -> Path:
     return p
 
 
-def check_source(item):
-    fields(item, {"url","date","locator"})
-    u = urlsplit(text(item["url"]))
+def check_url(value):
+    require(not re.search(r"[\s\x00-\x1f\\]", text(value)), "来源地址含空格或控制符")
+    u = urlsplit(value)
     require(u.scheme in {"http","https"} and u.hostname and u.username is None,
             "外部出处需提供无凭据的网页地址")
+    _ = u.port  # urlsplit validates the range only on access.
+    for key, _value in parse_qsl(u.query, keep_blank_values=True):
+        require(not re.fullmatch(r"(?i)(?:api[_-]?key|(?:access[_-]?)?token|password|secret)", key),
+                "来源地址不得附带凭据")
+
+
+def check_source(item):
+    fields(item, {"url","date","locator"})
+    check_url(item["url"])
     date = text(item["date"])
     require(dt.date.fromisoformat(date).isoformat() == date, "日期格式应为 YYYY-MM-DD")
     text(item["locator"])

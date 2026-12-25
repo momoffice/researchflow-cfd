@@ -1,0 +1,60 @@
+"""ResearchFlow CFD local checks. Run with python -IB -X utf8 rfcheck.py --help."""
+import argparse
+import csv
+import json
+from pathlib import Path
+import sys
+from xml.etree.ElementTree import ParseError
+import zipfile
+
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+from rfcommon import regular_file, require
+from rfdoctor import doctor
+from rfrefs import audit
+from rfgates import journal, plan, review
+from rfnumbers import compare
+from rffigure import figure
+
+
+def run(args):
+    if args.action=="doctor":
+        return doctor()
+    root=args.root.resolve(strict=True)
+    require(root.is_dir(),"需指定项目目录")
+    paths=[regular_file(root,item) for item in args.file]
+    if args.action=="refs":return audit(paths)
+    if args.action=="diff":return compare(*paths)
+    if args.action=="journal":return journal(paths[0])
+    if args.action=="plan":return plan(paths[0])
+    if args.action=="review":return review(root,paths[0])
+    if args.action=="figure":return figure(root,paths[0],args.purpose)
+    raise ValueError("未知命令")
+
+
+def main():
+    cli=argparse.ArgumentParser(description=__doc__)
+    commands=cli.add_subparsers(dest="action",required=True)
+    commands.add_parser("doctor",help="检测当前解释器和技能内部引用")
+    for name,n,info in [("refs","+","检查 RIS、BibTeX、CSV、JSON 及重复候选"),
+                        ("diff",2,"比较 TXT、MD、DOCX 或指标 CSV"),
+                        ("journal",1,"检查期刊台账 CSV"),
+                        ("review",1,"核对审稿意见与原文"),
+                        ("plan",1,"检查采集声明"),
+                        ("figure",1,"比对 Origin 工程的分组数据回读记录")]:
+        sub=commands.add_parser(name,help=info)
+        sub.add_argument("--root",required=True,type=Path)
+        sub.add_argument("file",nargs=n,help="相对于项目根目录的文件名")
+        if name=="figure":sub.add_argument("--purpose",required=True,choices=["exercise","research"])
+    args=cli.parse_args()
+    try:
+        result=run(args)
+        code=0 if result["status"]=="ok" else 1
+    except (ValueError,OSError,UnicodeError,KeyError,OverflowError,RecursionError,
+            ParseError,csv.Error,zipfile.BadZipFile,ArithmeticError,RuntimeError) as exc:
+        result={"status":"invalid","reason":str(exc),"scientific_review":"not_performed"}
+        code=2
+    print(json.dumps(result,ensure_ascii=False,allow_nan=False,indent=2))
+    return code
+
+if __name__=="__main__":
+    raise SystemExit(main())
