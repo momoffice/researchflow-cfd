@@ -1,6 +1,6 @@
 """Compare engineering measurements by case, or screen paragraphs for numeric changes."""
 from collections import Counter
-from rfcontext import mentions, differences
+from rfcontext import screen_mentions, differences
 from decimal import Decimal, localcontext
 import re
 import unicodedata as ud
@@ -21,6 +21,7 @@ for prefix,e in [("m",0),("mm",-3),("cm",-2),("µm",-6),("km",3)]:
         UNITS[label+"/s"]=("length"+str(power)+"/s",e*power)
 UNITS["L"]=("length3",-3)
 UNITS["mL"]=("length3",-6)
+UNITS["µL"]=("length3",-9)
 UNITS["L/s"]=("length3/s",-3)
 # Never equate shaft speed to a sampled frequency without a physical mapping.
 UNITS["rpm"]=UNITS["r/min"]=("rotation_per_min",0)
@@ -31,7 +32,7 @@ for prefix,power in (("p",-12),("n",-9),("µ",-6),("m",-3),("c",-2),("d",-1),
                      ("h",2),("k",3),("M",6),("G",9)):
     for symbol,dim in (("Pa","pressure"),("Hz","freq"),("N","force"),("s","time")):
         UNITS.setdefault(prefix+symbol,(dim,power))
-for unit in ("m3","L","mL"):
+for unit in ("m3","L","mL","µL"):
     for suffix in ("/s","/min","/h"):
         UNITS[unit+suffix]=("length3/s",UNITS[unit][1])
 # The N prefix denotes reference conditions, not the in-situ volume.
@@ -264,7 +265,7 @@ def compare_text(a,b):
         tokens=[];groups=[];flags=Counter();spans=[]
         labels=[]
         for n,para in enumerate(doc_text(p,warnings=warnings,side=side,notes=notes).splitlines(),1):
-            labels.extend(mentions(para,n))
+            labels.extend(screen_mentions(para,n))
             offset=0
             for part in re.split('[;；。]',para):
                 terms=extract(part,unknown,spans=spans,side=side,line=n,offset=offset)

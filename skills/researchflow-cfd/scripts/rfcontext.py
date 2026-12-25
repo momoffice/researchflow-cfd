@@ -52,6 +52,62 @@ def mentions(line,number):
         yield (_NAMES[int(m.lastgroup[1:])], number, m.start(), m.end(), m[0])
 
 
+# Only for diff. Keep alerts about a possible change separate from the
+# stricter decisions on writing a Word document.
+_ROLES = {
+    "下降终值":r"(?:降低|下降|下跌|减少|减小|降)(?:至|到)",
+    "上升终值":r"(?:增加|增大|增|升高|升|提高|提升|上升)(?:至|到)",
+    "下降幅度":r"(?:降幅|下降幅度|减少幅度)(?:为|是)?|(?:降低|下降|下跌|减少|减小)了?",
+    "上升幅度":r"(?:增幅|上升幅度|增加幅度)(?:为|是)?|(?:增加|上升|提高|提升|升高|增大)了?",
+    "差值":r"(?:相差|之差|差值)(?:为|是)?",
+}
+_QUAL=r"(?=\s*(?:(?:约为?|大约|接近|近|原(?:来)?值的|基准值的)\s*){0,2}[\d.±+−-])"
+_EXTRA = {
+    **{k:r"(?:"+v+r")"+_QUAL for k,v in _ROLES.items()},
+    "入口流量":r"(?:进口|入口)(?:的)?(?:质量|体积)?流量",
+    "入口压力":r"(?:进口|入口)(?:的)?(?:表压|压力|静压)",
+    "沿长度":r"沿(?:槽|管|塔)?长(?:度)?(?:方向)?",
+    "沿深度":r"沿(?:槽|管|塔)?深(?:度)?(?:方向)?",
+    "自上而下":r"(?:自|由|从)上(?:而|到|至|往|向)下",
+    "自下而上":r"(?:自|由|从)下(?:而|到|至|往|向)上",
+    "限内":r"以内|之内",
+    "限外":r"以外|之外",
+    "处理前":r"(?:改进|改造|优化|调整|处理|修改)前",
+    "处理后":r"(?:改进|改造|优化|调整|处理|修改)后",
+    "共同作用":r"(?:共同|联合|同时|同步)(?=作用|施加|加载|发生|运动)",
+    "单独作用":r"(?:各自|单独|分别|独立)(?=作用|施加|加载|发生|运动)",
+    "部分":r"部分(?=[^。；，\n]{0,10}(?:运动|条件|方式|方案|工况|算例|情形|情况))",
+    "全部":r"(?:全部|所有|每种|各种)(?=[^。；，\n]{0,10}(?:运动|条件|方式|方案|工况|算例|情形|情况))|全局(?=最)",
+    "已测":r"(?:所列|已测|表内|表中|已测试)(?:的)?(?=方案|工况|组合|算例)",
+    "相对误差上限":r"最大(?:绝对|相对)?误差",
+    "符号":r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]{0,7}(?=\s*(?:为|=|＝)\s*[+−-]?\d)",
+}
+_SCAN = re.compile("|".join("(?P<r%d>%s)" % (i,v) for i,v in enumerate(_EXTRA.values())))
+_ROLE_NAMES=tuple(_EXTRA)
+
+
+def screen_mentions(line,number):
+    """Add role and symbol hints for quantitative prose, without assigning values."""
+    old=list(mentions(line,number))
+    if not re.search(r"\d",line):
+        yield from old
+        return
+    items=old
+    seen={(m[0],m[2],m[3]) for m in old}
+    for m in _SCAN.finditer(line):
+        label=_ROLE_NAMES[int(m.lastgroup[1:])]
+        if (label,m.start(),m.end()) in seen:
+            continue
+        if label=="符号":
+            if m[0].lower() in {"is","was","are","were","of","at","to","by","for"}:
+                continue
+            label+=" "+m[0]
+        items.append((label,number,m.start(),m.end(),m[0]))
+        if label=="处理前" and line[m.end():].startswith("后"):
+            items.append(("处理后",number,m.end(),m.end()+1,"后"))
+    yield from sorted(items,key=lambda x:x[2])
+
+
 def differences(left,right,limit=16):
     """Return diagnostic examples, never infer a numeric binding from proximity."""
     def location(x):
